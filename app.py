@@ -564,7 +564,7 @@ for index_col, (_, index_row) in zip(index_cols, index_snapshot.iterrows()):
 st.caption("Source: Yahoo Finance. Intraday quotes may be delayed or unavailable; this is not an exchange-guaranteed live feed. Use your broker's live quote before trading.")
 
 # Main navigation keeps the phone interface focused and reduces long-page scrolling.
-main_tabs = st.tabs(["Overview", "Stock picks", "Trade setup", "Paper trading", "Fundamentals", "AI research", "Backtesting"])
+main_tabs = st.tabs(["Overview", "Stock picks", "Trade setup", "Paper trading", "Fundamentals", "AI research", "Backtesting", "Analyse any stock"])
 
 if res is not None:
     if res.empty:
@@ -952,3 +952,82 @@ with main_tabs[6]:
             st.dataframe(bt_trades, use_container_width=True, hide_index=True)
             st.download_button("Download backtest trades", bt_trades.to_csv(index=False), "equity_desk_backtest.csv", "text/csv")
     st.info("This first backtest is a baseline only: long-only trend/momentum, fixed holding period, no point-in-time fundamentals, no portfolio-level capital allocation, and no survivorship-bias correction. Do not treat its results as a validated strategy.");
+
+
+with main_tabs[7]:
+    st.subheader("Analyse any NSE / BSE stock")
+    st.caption("Enter a symbol even if it is outside the recommended universes. Analysis uses daily Yahoo Finance history and a cached Yahoo fundamentals snapshot; verify figures with exchange filings and live broker quotes.")
+    with st.form("single_stock_analysis_form"):
+        input_col1, input_col2 = st.columns([2, 1])
+        manual_symbol = input_col1.text_input("Stock symbol", placeholder="e.g. RELIANCE, TCS, ZOMATO").strip().upper()
+        exchange = input_col2.selectbox("Exchange", ["NSE", "BSE"])
+        analyse_clicked = st.form_submit_button("Analyse stock", type="primary", use_container_width=True)
+    if analyse_clicked:
+        if not manual_symbol or not re.fullmatch(r"[A-Z0-9&.-]{1,30}", manual_symbol):
+            st.error("Enter a valid stock symbol without spaces.")
+        else:
+            manual_ticker = manual_symbol if manual_symbol.endswith((".NS", ".BO")) else manual_symbol + (".NS" if exchange == "NSE" else ".BO")
+            with st.spinner(f"Fetching daily history and fundamentals for {manual_ticker}..."):
+                try:
+                    manual_raw = get_prices((manual_ticker, "^CRSLDX"), "2y")
+                    manual_frame = get_frame(manual_raw, manual_ticker, 210)
+                    manual_bench = get_frame(manual_raw, "^CRSLDX", 65)
+                    if manual_bench is None:
+                        manual_bench = get_frame(manual_raw, "^NSEI", 65)
+                    if manual_frame is None:
+                        st.error("Insufficient daily price history (at least 210 trading sessions required), or Yahoo Finance could not resolve this symbol. Check the symbol and exchange.")
+                    else:
+                        bench_close = manual_bench["Close"].dropna() if manual_bench is not None else pd.Series(dtype=float)
+                        benchmark_return = float(bench_close.iloc[-1] / bench_close.iloc[-64] - 1) if len(bench_close) >= 64 else np.nan
+                        manual_row = score_one(manual_ticker, manual_frame, benchmark_return)
+                        if manual_row is None:
+                            st.error("Could not calculate technical indicators for this symbol.")
+                        else:
+                            manual_snapshot = get_fundamental_snapshot(manual_ticker)
+                            for key, value in manual_snapshot.items():
+                                manual_row[key] = value
+                            manual_df = pd.DataFrame([manual_row])
+                            manual_df["Fundamental score"], manual_df["Fundamental coverage"] = zip(*manual_df.apply(score_fundamentals, axis=1))
+                            manual_df = add_trade_levels(manual_df)
+                            manual_df["Trading score"] = manual_df.apply(trading_score, axis=1)
+                            technical = float(manual_df.iloc[0]["Score"])
+                            fund_score = manual_df.iloc[0]["Fundamental score"]
+                            fund_coverage = float(manual_df.iloc[0]["Fundamental coverage"])
+                            signal = "BUY CANDIDATE" if technical >= 80 and bool(manual_row["Above 50 DMA"]) and bool(manual_row["Above 200 DMA"]) and 50 <= manual_row["RSI"] <= 70 and pd.notna(fund_score) and fund_coverage >= 60 and fund_score >= 65 else ("AVOID" if technical < 50 or not bool(manual_row["Above 200 DMA"]) else "WATCH")
+                            manual_df["Signal"] = signal
+                            st.session_state["manual_stock_analysis"] = {"ticker": manual_ticker, "data": manual_df, "snapshot": manual_snapshot, "date": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")}
+                except Exception as exc:
+                    st.error(f"Analysis failed: {exc}")
+    saved_analysis = st.session_state.get("manual_stock_analysis")
+    if saved_analysis:
+        row = saved_analysis["data"].iloc[0]
+        st.markdown(f"### {saved_analysis['ticker']} · {row['Signal']}")
+        st.caption(f"Analysis refreshed: {saved_analysis['date']} | Daily candles; Yahoo Finance fundamentals snapshot.")
+        metric_cols = st.columns(4)
+        metric_cols[0].metric("Latest daily close", f"₹{row['Price (₹)']:,.2f}")
+        metric_cols[1].metric("Technical score", f"{row['Score']:.0f}/100")
+        metric_cols[2].metric("Fundamental score", f"{row['Fundamental score']:.0f}/100" if pd.notna(row['Fundamental score']) else "Unavailable")
+        metric_cols[3].metric("Fundamental coverage", f"{row['Fundamental coverage']:.0f}%")
+        st.markdown("#### Technical picture")
+        tech_fields = ["3M return %", "6M return %", "RS vs benchmark %", "RSI", "Volume / 20D avg", "Above 50 DMA", "Above 200 DMA", "20D breakout", "MACD bullish", "ATR %"]
+        st.dataframe(pd.DataFrame([{"Indicator": k, "Reading": row.get(k)} for k in tech_fields]), use_container_width=True, hide_index=True)
+        st.markdown("#### Fundamentals & valuation")
+        fund_fields = ["Sector", "ROE %", "Revenue growth %", "Earnings growth %", "Operating margin %", "Debt / equity", "Trailing P/E", "Forward P/E", "Price / book", "Market cap"]
+        st.dataframe(pd.DataFrame([{"Metric": k, "Reading": row.get(k)} for k in fund_fields]), use_container_width=True, hide_index=True)
+        st.markdown("#### Trading plan")
+        st.write(f"**Strategy:** {row.get('Strategy')} · **Instruction:** {row.get('Trade instruction')}")
+        plan_cols = st.columns(5)
+        plan_cols[0].metric("Buy zone low", f"₹{row['Buy zone low (₹)']:,.2f}" if pd.notna(row["Buy zone low (₹)"]) else "Wait")
+        plan_cols[1].metric("Buy zone high", f"₹{row['Buy zone high (₹)']:,.2f}" if pd.notna(row["Buy zone high (₹)"]) else "—")
+        plan_cols[2].metric("Stop-loss", f"₹{row['Stop-loss (₹)']:,.2f}" if pd.notna(row["Stop-loss (₹)"]) else "—")
+        plan_cols[3].metric("Target 1", f"₹{row['Sell / Target 1 (₹)']:,.2f}" if pd.notna(row["Sell / Target 1 (₹)"]) else "—")
+        plan_cols[4].metric("Target 2", f"₹{row['Target 2 (₹)']:,.2f}" if pd.notna(row["Target 2 (₹)"]) else "—")
+        risk_amount = capital * risk_pct / 100
+        stop_price = row["Stop-loss (₹)"]
+        buy_price = (row["Buy zone low (₹)"] + row["Buy zone high (₹)"]) / 2 if pd.notna(row["Buy zone low (₹)"]) and pd.notna(row["Buy zone high (₹)"]) else np.nan
+        qty = int(risk_amount / (buy_price - stop_price)) if pd.notna(buy_price) and pd.notna(stop_price) and buy_price > stop_price else 0
+        st.caption(f"Indicative position size: {qty} shares using the sidebar capital/risk setting (₹{risk_amount:,.0f} planned risk), before liquidity and gap-risk adjustments.")
+        st.caption("Fundamental limitations: Yahoo fields may be missing, stale, revised or based on mixed reporting periods. A low coverage score means insufficient evidence, not poor business quality. No buy signal is generated from incomplete data.")
+        st.dataframe(saved_analysis["data"][["Ticker", "Signal", "Strategy", "Trade instruction", "Trading score", "Opportunity score"] if "Opportunity score" in saved_analysis["data"].columns else ["Ticker", "Signal", "Strategy", "Trade instruction", "Trading score"]], use_container_width=True, hide_index=True)
+    else:
+        st.info("Enter a symbol above and select Analyse stock. The analysis is independent of the recommended stock lists.")
