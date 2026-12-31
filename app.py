@@ -468,31 +468,68 @@ should_run_scan = manual_scan or refresh or st.session_state.scan_results is Non
 if should_run_scan and symbols:
     with st.spinner("Downloading daily history and calculating indicators. A 250-stock scan may take a few minutes..."):
         try:
-            tickers = symbols + ["^CRSLDX"]
-            raw = get_prices(tuple(tickers), period)
-            bench = get_frame(raw, "^CRSLDX", 65)
-            if bench is None:
-                bench = get_frame(raw, "^NSEI", 65)
-                st.info("Nifty 500 benchmark data unavailable; relative strength is temporarily compared with Nifty 50.")
+            # Download the benchmark separately, then scan smaller batches.
+            # A single 500+ ticker Yahoo request is prone to throttling/timeouts.
+            bench = None
+            try:
+                bench_raw = get_prices(("^CRSLDX", "^NSEI"), period)
+                bench = get_frame(bench_raw, "^CRSLDX", 65)
+                if bench is None:
+                    bench = get_frame(bench_raw, "^NSEI", 65)
+                    st.info("Nifty 500 benchmark data unavailable; relative strength is temporarily compared with Nifty 50.")
+            except Exception as bench_error:
+                st.warning(f"Benchmark download unavailable; technical scores will omit relative-strength comparison. Details: {bench_error}")
             bclose = bench["Close"].dropna() if bench is not None else pd.Series(dtype=float)
             bret = float(bclose.iloc[-1] / bclose.iloc[-64] - 1) if len(bclose) >= 64 else np.nan
             rows = []
             frames = {}
-            for t in symbols:
-                f = get_frame(raw, t, 210)
-                if f is not None:
-                    r = score_one(t, f, bret)
-                    if r:
-                        rows.append(r)
-                        frames[t] = f
+            failed_batches = []
+            batch_size = 40
+            for offset in range(0, len(symbols), batch_size):
+                batch = symbols[offset:offset + batch_size]
+                try:
+                    raw = get_prices(tuple(batch), period)
+                    for t in batch:
+                        f = get_frame(raw, t, 210)
+                        if f is not None:
+                            r = score_one(t, f, bret)
+                            if r:
+                                rows.append(r)
+                                frames[t] = f
+                except Exception as batch_error:
+                    failed_batches.append(f"{batch[0]}–{batch[-1]}: {batch_error}")
+                    # Retry individually so one problematic batch does not cancel the scan.
+                    for t in batch:
+                        try:
+                            single_raw = get_prices((t,), period)
+                            f = get_frame(single_raw, t, 210)
+                            if f is not None:
+                                r = score_one(t, f, bret)
+                                if r:
+                                    rows.append(r)
+                                    frames[t] = f
+                        except Exception as ticker_error:
+                            failed_batches.append(f"{t}: {ticker_error}")
             res = pd.DataFrame(rows)
             if not res.empty:
                 res["Universe segment"] = res["Ticker"].map(ticker_to_bucket).fillna("Unclassified")
                 res = res.sort_values("Score", ascending=False).reset_index(drop=True)
-                res = enrich_opportunities(res)
+                try:
+                    res = enrich_opportunities(res)
+                except Exception as fundamentals_error:
+                    st.warning(f"Technical scan completed, but some fundamental enrichment failed: {fundamentals_error}")
+                    res = add_trade_levels(res)
+                    res["Fundamental score"] = np.nan
+                    res["Fundamental coverage"] = 0
+                    res["Opportunity score"] = (res["Score"] * 0.75).round(1)
+                    res["Signal"] = np.where(res["Score"] >= 70, "WATCH", "AVOID")
                 res["Trading score"] = res.apply(trading_score, axis=1)
                 res["Investing score"] = np.nan
                 res["Screener coverage %"] = 0
+            else:
+                raise RuntimeError("No symbols returned usable daily price history. Yahoo Finance may be throttling requests, the market data may be unavailable, or the symbol lists may not have loaded.")
+            if failed_batches:
+                st.warning(f"Some downloads failed; {len(frames)} of {len(symbols)} stocks were analysed. First issue: {failed_batches[0]}")
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
