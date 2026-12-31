@@ -385,6 +385,7 @@ if should_run_scan and symbols:
                 res["Universe segment"] = res["Ticker"].map(ticker_to_bucket).fillna("Unclassified")
                 res = res.sort_values("Score", ascending=False).reset_index(drop=True)
                 res = enrich_opportunities(res)
+                res["Trading score"] = res.apply(trading_score, axis=1)
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
@@ -462,11 +463,11 @@ if res is not None:
             left, right = st.columns([1.15, 0.85])
             with left:
                 st.markdown("#### Best 5 trading candidates")
-                trade_candidates = res[(res["Above 50 DMA"]) & (res["Above 200 DMA"])].sort_values(["Score", "Opportunity score"], ascending=False).head(5)
+                trade_candidates = res[(res["Above 50 DMA"]) & (res["Above 200 DMA"])].sort_values(["Trading score", "Opportunity score"], ascending=False).head(5)
                 if trade_candidates.empty:
                     st.info("No stocks currently meet the trend filter.")
                 else:
-                    st.dataframe(trade_candidates[["Ticker", "Signal", "Score", "3M return %", "RSI", "Price (₹)"]], use_container_width=True, hide_index=True)
+                    st.dataframe(trade_candidates[["Ticker", "Signal", "Trading score", "Score", "3M return %", "RSI", "Price (₹)"]], use_container_width=True, hide_index=True)
                 st.caption("Ranked by technical setup strength; research and verify live prices before acting.")
             with right:
                 st.markdown("#### Best 5 long-term research ideas")
@@ -536,7 +537,7 @@ if res is not None:
 
             st.subheader("Top 10 by market-cap segment")
             st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
-            recommendation_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
+            recommendation_cols = ["Ticker", "Signal", "Trading score", "Opportunity score", "Score", "Fundamental score",
                                    "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
                                    "Forward P/E", "ROE %", "Debt / equity", "Above 200 DMA"]
             segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
