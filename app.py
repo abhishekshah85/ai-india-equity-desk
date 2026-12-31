@@ -31,7 +31,8 @@ st.warning(
 )
 
 with st.sidebar:
-    st.header("Scan controls")\n    st.caption("Choose your scan universe and risk settings here.")
+    st.header("Scan controls")
+    st.caption("Choose your scan universe and risk settings here.")
     capital = st.number_input("Trading capital (₹)", min_value=50000, max_value=10000000, value=750000, step=25000)
     risk_pct = st.slider("Planned risk per trade (%)", 0.10, 1.00, 0.50, 0.05)
     min_score = st.slider("Minimum trading score", 40, 95, 70, 5)
