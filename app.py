@@ -381,7 +381,23 @@ if res is not None:
         c1, c2, c3 = st.columns(3)
         c1.metric("Stocks analysed", len(res))
         c2.metric("Score ≥ threshold", int((res["Score"] >= min_score).sum()))
-        c3.metric("Median score", f"{res['Score'].median():.0f}/100")
+        c3.metric("Overall median score", f"{res['Score'].median():.0f}/100")
+
+        st.subheader("Median score by universe")
+        st.caption("Median of the current Score column (technical score), calculated separately for each segment. This is not the combined Opportunity score.")
+        median_segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
+        if use_custom:
+            median_segments = ["Custom list"]
+        median_cols = st.columns(len(median_segments))
+        for median_col, segment in zip(median_cols, median_segments):
+            segment_scores = res.loc[res["Universe segment"] == segment, "Score"].dropna()
+            if segment_scores.empty:
+                median_col.metric(f"{segment} median", "—")
+                median_col.caption("No usable scores")
+            else:
+                median_col.metric(f"{segment} median", f"{segment_scores.median():.0f}/100")
+                median_col.caption(f"{len(segment_scores)} stocks analysed")
+
         st.subheader("2. Top 20 stock opportunities")
         st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
         top20_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
