@@ -52,7 +52,7 @@ def get_latest_github_build_id():
         url = "https://raw.githubusercontent.com/abhishekshah85/ai-india-equity-desk/main/app.py"
         response = requests.get(url, timeout=10, headers={"Cache-Control": "no-cache"})
         response.raise_for_status()
-        match = re.search(r'^BUILD_ID\\s*=\\s*["\']([^"\']+)["\']', response.text, re.MULTILINE)
+        match = re.search(r'^BUILD_ID\s*=\s*["\']([^"\']+)["\']', response.text, re.MULTILINE)
         return match.group(1) if match else None
     except Exception:
         return None
