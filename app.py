@@ -430,6 +430,22 @@ else:
         st.warning("No stock symbols are available. Check the official index download or enter a custom list.")
 
 res = st.session_state.scan_results
+if res is not None and not res.empty and "Trading score" not in res.columns:
+    res = res.copy()
+    res["Trading score"] = res.apply(trading_score, axis=1)
+if res is not None and not res.empty and "Investing score" not in res.columns:
+    res = res.copy()
+    res["Investing score"] = np.nan
+    res["Screener coverage %"] = 0
+if res is not None and not res.empty:
+    screener_data = st.session_state.get("screener_fundamentals")
+    if screener_data is not None and not screener_data.empty:
+        score_map = {str(sr["ticker"]).upper(): investment_score(sr) for _, sr in screener_data.iterrows()}
+        for ridx, scan_row in res.iterrows():
+            key = str(scan_row["Ticker"]).replace(".NS", "").upper()
+            if key in score_map:
+                res.at[ridx, "Investing score"] = score_map[key][0]
+                res.at[ridx, "Screener coverage %"] = score_map[key][1]
 
 st.subheader("System status")
 health_cols = st.columns(3)
