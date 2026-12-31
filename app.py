@@ -434,6 +434,11 @@ def score_one(ticker, f, bench_ret):
     atr_pct = atr / px if px else np.nan
 
     low10 = float(low.rolling(10).min().iloc[-1])
+    # Latest completed daily candle and trailing 252-session (approximately 52-week) range.
+    day_high = float(high.iloc[-1]) if pd.notna(high.iloc[-1]) else np.nan
+    day_low = float(low.iloc[-1]) if pd.notna(low.iloc[-1]) else np.nan
+    high_52w = float(high.tail(252).max()) if high.tail(252).notna().any() else np.nan
+    low_52w = float(low.tail(252).min()) if low.tail(252).notna().any() else np.nan
     # Transparent 100-point heuristic. These are screening scores, not probabilities.
     momentum_pts = 20 if ret63 >= 0.20 else 15 if ret63 >= 0.10 else 10 if ret63 > 0 else 4 if ret63 > -0.10 else 0
     rs_pts = 20 if rs >= 0.15 else 15 if rs >= 0.07 else 10 if rs > 0 else 3 if rs > -0.07 else 0
@@ -444,7 +449,12 @@ def score_one(ticker, f, bench_ret):
     score = momentum_pts + rs_pts + trend_pts + volume_pts + rsi_pts + breakout_pts
 
     return {
-        "Ticker": ticker, "Price (₹)": round(px, 2), "Score": int(score),
+        "Ticker": ticker, "Price (₹)": round(px, 2),
+        "Day high (₹)": round(day_high, 2) if pd.notna(day_high) else np.nan,
+        "Day low (₹)": round(day_low, 2) if pd.notna(day_low) else np.nan,
+        "52W high (₹)": round(high_52w, 2) if pd.notna(high_52w) else np.nan,
+        "52W low (₹)": round(low_52w, 2) if pd.notna(low_52w) else np.nan,
+        "Score": int(score),
         "3M return %": round(ret63*100, 1), "6M return %": round(ret126*100, 1),
         "RS vs benchmark %": round(rs*100, 1) if pd.notna(rs) else np.nan,
         "RSI": round(rsi, 1), "Volume / 20D avg": round(volratio, 2),
@@ -630,7 +640,7 @@ if res is not None:
                 if trade_candidates.empty:
                     st.info("No stocks currently meet the trend filter.")
                 else:
-                    st.dataframe(trade_candidates[["Ticker", "Signal", "Trading score", "Score", "3M return %", "RSI", "Price (₹)"]], use_container_width=True, hide_index=True)
+                    st.dataframe(trade_candidates[["Ticker", "Signal", "Trading score", "Score", "3M return %", "RSI", "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)"]], use_container_width=True, hide_index=True)
                 st.caption("Ranked by technical setup strength; research and verify live prices before acting.")
             with right:
                 st.markdown("#### Best 5 long-term research ideas")
@@ -697,14 +707,14 @@ if res is not None:
             st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
             top20_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
                           "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Opportunity score", "Score",
-                          "Price (₹)", "3M return %", "RSI", "Above 200 DMA"]
+                          "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
             st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
 
             st.subheader("Top 10 by market-cap segment")
             st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
             recommendation_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
                                    "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Trading score",
-                                   "Opportunity score", "Price (₹)", "3M return %", "RSI", "Above 200 DMA"]
+                                   "Opportunity score", "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
             segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
             if use_custom:
                 segments = ["Custom list"]
@@ -1061,7 +1071,7 @@ with main_tabs[7]:
         metric_cols[2].metric("Fundamental score", f"{row['Fundamental score']:.0f}/100" if pd.notna(row['Fundamental score']) else "Unavailable")
         metric_cols[3].metric("Fundamental coverage", f"{row['Fundamental coverage']:.0f}%")
         st.markdown("#### Technical picture")
-        tech_fields = ["3M return %", "6M return %", "RS vs benchmark %", "RSI", "Volume / 20D avg", "Above 50 DMA", "Above 200 DMA", "20D breakout", "MACD bullish", "ATR %"]
+        tech_fields = ["Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "6M return %", "RS vs benchmark %", "RSI", "Volume / 20D avg", "Above 50 DMA", "Above 200 DMA", "20D breakout", "MACD bullish", "ATR %"]
         st.dataframe(pd.DataFrame([{"Indicator": k, "Reading": row.get(k)} for k in tech_fields]), use_container_width=True, hide_index=True)
         st.markdown("#### Fundamentals & valuation")
         fund_fields = ["Sector", "ROE %", "Revenue growth %", "Earnings growth %", "Operating margin %", "Debt / equity", "Trailing P/E", "Forward P/E", "Price / book", "Market cap"]
