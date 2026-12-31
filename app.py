@@ -446,7 +446,126 @@ if res is not None:
             st.line_chart(chart.tail(180), use_container_width=True)
 
 st.divider()
-st.subheader("7. Long-term fundamentals: upload verified data")
+st.subheader("7. Paper trading account")
+st.caption("Virtual trading only. Orders use the latest price available in the scan; this is not an exchange execution simulator. Paper account data currently lasts for this Streamlit session and will reset if the app session/server restarts.")
+
+if "paper_initial_capital" not in st.session_state:
+    st.session_state.paper_initial_capital = 1000000.0
+if "paper_cash" not in st.session_state:
+    st.session_state.paper_cash = float(st.session_state.paper_initial_capital)
+if "paper_trades" not in st.session_state:
+    st.session_state.paper_trades = []
+if "paper_realised_pnl" not in st.session_state:
+    st.session_state.paper_realised_pnl = 0.0
+
+with st.expander("Paper account settings", expanded=False):
+    new_capital = st.number_input("Starting virtual capital (₹)", min_value=10000, max_value=100000000,
+                                  value=int(st.session_state.paper_initial_capital), step=50000, key="paper_capital_input")
+    if st.button("Apply new capital / reset paper account"):
+        st.session_state.paper_initial_capital = float(new_capital)
+        st.session_state.paper_cash = float(new_capital)
+        st.session_state.paper_trades = []
+        st.session_state.paper_realised_pnl = 0.0
+        st.success("Paper account reset with the selected virtual capital.")
+        st.rerun()
+
+paper_prices = {}
+if res is not None and not res.empty:
+    paper_prices = dict(zip(res["Ticker"], res["Price (₹)"]))
+
+paper_positions = {}
+for trade in st.session_state.paper_trades:
+    ticker = trade["Ticker"]
+    pos = paper_positions.setdefault(ticker, {"qty": 0, "cost": 0.0})
+    if trade["Side"] == "BUY":
+        pos["qty"] += trade["Quantity"]
+        pos["cost"] += trade["Quantity"] * trade["Price"] + trade["Fees"]
+    else:
+        pos["qty"] -= trade["Quantity"]
+        pos["cost"] -= trade["Quantity"] * trade["Average cost"]
+paper_positions = {k: v for k, v in paper_positions.items() if v["qty"] > 0}
+
+paper_open_rows = []
+market_value = 0.0
+for ticker, pos in paper_positions.items():
+    qty = pos["qty"]
+    avg_cost = pos["cost"] / qty if qty else 0.0
+    ltp = float(paper_prices.get(ticker, avg_cost))
+    value = qty * ltp
+    pnl = value - pos["cost"]
+    market_value += value
+    paper_open_rows.append({"Ticker": ticker, "Quantity": qty, "Average cost (₹)": round(avg_cost, 2),
+                            "Latest scan price (₹)": round(ltp, 2), "Market value (₹)": round(value, 2),
+                            "Unrealised P&L (₹)": round(pnl, 2)})
+unrealised_pnl = sum(x["Unrealised P&L (₹)"] for x in paper_open_rows)
+equity = float(st.session_state.paper_cash) + market_value
+total_pnl = equity - float(st.session_state.paper_initial_capital)
+p1,p2,p3,p4 = st.columns(4)
+p1.metric("Virtual account value", f"₹{equity:,.2f}")
+p2.metric("Available cash", f"₹{st.session_state.paper_cash:,.2f}")
+p3.metric("Realised P&L", f"₹{st.session_state.paper_realised_pnl:,.2f}")
+p4.metric("Unrealised P&L", f"₹{unrealised_pnl:,.2f}")
+st.metric("Total paper P&L", f"₹{total_pnl:,.2f}", delta=f"{total_pnl / st.session_state.paper_initial_capital * 100:.2f}%")
+st.caption("Indicative simulated costs: 0.05% of trade value on each buy/sell. Taxes, actual brokerage, spread, slippage, circuit limits and execution queues are not fully modelled.")
+
+if res is not None and not res.empty:
+    with st.form("paper_order_form"):
+        st.markdown("**Place a virtual order**")
+        order_col1, order_col2, order_col3 = st.columns(3)
+        paper_ticker = order_col1.selectbox("Stock", res["Ticker"].tolist(), key="paper_ticker")
+        paper_side = order_col2.selectbox("Side", ["BUY", "SELL"], key="paper_side")
+        paper_qty = order_col3.number_input("Quantity", min_value=1, max_value=1000000, value=1, step=1, key="paper_qty")
+        order_price = float(paper_prices.get(paper_ticker, 0))
+        st.caption(f"Reference execution price: ₹{order_price:,.2f} (latest scan price, not guaranteed live)")
+        submitted = st.form_submit_button("Place paper order")
+    if submitted:
+        trade_value = int(paper_qty) * order_price
+        fees = trade_value * 0.0005
+        if order_price <= 0:
+            st.error("No valid reference price is available for this stock.")
+        elif paper_side == "BUY":
+            total_cost = trade_value + fees
+            if total_cost > st.session_state.paper_cash:
+                st.error("Insufficient virtual cash for this order.")
+            else:
+                st.session_state.paper_cash -= total_cost
+                st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                    "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": order_price,
+                    "Fees": fees, "Average cost": 0.0})
+                st.success(f"Paper BUY placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}.")
+                st.rerun()
+        else:
+            held = paper_positions.get(paper_ticker, {}).get("qty", 0)
+            if int(paper_qty) > held:
+                st.error(f"Cannot sell {paper_qty}; current paper holding is {held} shares.")
+            else:
+                avg_cost = paper_positions[paper_ticker]["cost"] / held
+                proceeds = trade_value - fees
+                realised = proceeds - avg_cost * int(paper_qty)
+                st.session_state.paper_cash += proceeds
+                st.session_state.paper_realised_pnl += realised
+                st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                    "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": order_price,
+                    "Fees": fees, "Average cost": avg_cost})
+                st.success(f"Paper SELL placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
+                st.rerun()
+else:
+    st.info("Run a stock scan first to load reference prices for paper orders.")
+
+st.markdown("**Open paper positions**")
+if paper_open_rows:
+    st.dataframe(pd.DataFrame(paper_open_rows), use_container_width=True, hide_index=True)
+else:
+    st.info("No open paper positions.")
+st.markdown("**Paper trade history**")
+if st.session_state.paper_trades:
+    history_df = pd.DataFrame(st.session_state.paper_trades)
+    st.dataframe(history_df, use_container_width=True, hide_index=True)
+    st.download_button("Download paper trade history", history_df.to_csv(index=False), "paper_trade_history.csv", "text/csv")
+else:
+    st.info("No paper trades placed yet.")
+
+st.subheader("8. Long-term fundamentals: upload verified data")
 st.markdown(
     "Version 1 deliberately keeps the fundamental score separate from price momentum. "
     "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
@@ -487,7 +606,7 @@ if fund_file is not None:
     except Exception as e:
         st.error(f"Could not score fundamentals: {e}")
 
-st.subheader("8. AI research hand-off")
+st.subheader("9. AI research hand-off")
 st.markdown(
     "For the top candidates, copy the ticker, scan row, latest results and company filings into ChatGPT. "
     "Ask it to verify earnings quality, valuation, catalysts and thesis-break conditions. "
@@ -503,4 +622,4 @@ st.code(
     language="text"
 )
 
-st.caption("Version 2.1 limitations: no broker login, no order placement, no real-time exchange feed, no automatic fundamental-data verification, and no guaranteed persistence of scan history. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+st.caption("Version 2.1 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
