@@ -6,9 +6,9 @@ from streamlit_autorefresh import st_autorefresh
 from datetime import date
 import re
 import requests
-from research_engine import trading_score, backtest_daily_bars
+from research_engine import trading_score, backtest_daily_bars, investment_score
 
-BUILD_ID = "2026-12-31-pandas-dtype-fix-v8"
+BUILD_ID = "2027-01-01-mobile-investing-v9"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -16,11 +16,10 @@ st.title("📈 AI India Equity Desk — Version 2.2")
 
 st.caption("Nifty 100 + Midcap 101–250 + Nifty 251–500 | Three independent Top 10 lists | Automatic scan every 15 minutes")
 
-# Refresh the displayed India clock every minute without triggering a stock scan.
-clock_refresh_count = st_autorefresh(interval=60 * 1000, limit=None, key="equity_desk_clock_refresh")
+# Show the time when the page last rendered; avoid a separate one-minute rerun.
 clock_col1, clock_col2 = st.columns(2)
-clock_col1.metric("Current time (IST)", pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y · %I:%M:%S %p"))
-clock_col2.metric("Dashboard build", BUILD_ID)
+clock_col1.caption("Dashboard rendered (IST): " + pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y · %I:%M:%S %p"))
+clock_col2.caption("Build: " + BUILD_ID)
 
 # Re-run the dashboard every 15 minutes so the cached price feed and scan are refreshed.
 auto_refresh_count = st_autorefresh(interval=15 * 60 * 1000, limit=None, key="equity_desk_auto_refresh")
@@ -324,6 +323,30 @@ def enrich_opportunities(scan):
         coverage.append(covered)
     scan["Fundamental score"] = fundamentals
     scan["Fundamental coverage"] = coverage
+
+    # Indicative long-term quality/growth score using the Yahoo fields already
+    # fetched above. No Screener CSV dependency; unavailable fields reduce coverage.
+    investing_scores, investing_coverage = [], []
+    for _, row in scan.iterrows():
+        invest_row = {
+            "roce": np.nan,
+            "roe": row.get("ROE %", np.nan),
+            "sales_growth": row.get("Revenue growth %", np.nan),
+            "profit_growth": row.get("Earnings growth %", np.nan),
+            "opm": row.get("Operating margin %", np.nan),
+            "debt_equity": row.get("Debt / equity", np.nan),
+            "pe": row.get("Forward P/E", np.nan) if pd.notna(row.get("Forward P/E", np.nan)) else row.get("Trailing P/E", np.nan),
+            "interest_coverage": np.nan,
+            "ocf": np.nan,
+            "fcf": np.nan,
+            "promoter_pledge": np.nan,
+        }
+        inv_score, inv_cov = investment_score(invest_row)
+        investing_scores.append(inv_score)
+        investing_coverage.append(inv_cov)
+    scan["Investing score"] = investing_scores
+    scan["Investing coverage %"] = investing_coverage
+
     scan["Opportunity score"] = [
         round(0.65 * tech + 0.35 * fund, 1) if pd.notna(fund) and cov >= 60
         else round(0.75 * tech, 1)
@@ -412,6 +435,43 @@ def add_trade_levels(scan):
         scan.at[idx, "Risk-reward to T1"] = "1:2"
         scan.at[idx, "Trade instruction"] = instruction
     return scan
+
+
+def render_stock_cards(frame, limit=None):
+    """Compact recommendation cards that remain readable on narrow phone screens."""
+    rows = frame.head(limit) if limit is not None else frame
+    if rows.empty:
+        st.info("No stocks to display.")
+        return
+    for _, stock in rows.iterrows():
+        ticker = stock.get("Ticker", "—")
+        signal = stock.get("Signal", "—")
+        with st.container(border=True):
+            title_col, score_col = st.columns([2, 1])
+            title_col.markdown(f"**{ticker}** · {signal}")
+            score_col.metric("Opportunity", f"{stock.get('Opportunity score', np.nan):.0f}/100" if pd.notna(stock.get("Opportunity score", np.nan)) else "—")
+            price_cols = st.columns(3)
+            for col, label, key in [
+                (price_cols[0], "Price", "Price (₹)"),
+                (price_cols[1], "Daily high / low", None),
+                (price_cols[2], "52-week high / low", None),
+            ]:
+                if key:
+                    value = stock.get(key, np.nan)
+                    col.metric(label, f"₹{value:,.2f}" if pd.notna(value) else "—")
+            price_cols[1].caption(f"Day: ₹{stock.get('Day low (₹)', np.nan):,.2f} – ₹{stock.get('Day high (₹)', np.nan):,.2f}" if pd.notna(stock.get("Day low (₹)", np.nan)) and pd.notna(stock.get("Day high (₹)", np.nan)) else "Day range unavailable")
+            price_cols[2].caption(f"52W: ₹{stock.get('52W low (₹)', np.nan):,.2f} – ₹{stock.get('52W high (₹)', np.nan):,.2f}" if pd.notna(stock.get("52W low (₹)", np.nan)) and pd.notna(stock.get("52W high (₹)", np.nan)) else "52-week range unavailable")
+            plan_cols = st.columns(4)
+            for col, label, key in [
+                (plan_cols[0], "Buy low", "Buy zone low (₹)"),
+                (plan_cols[1], "Buy high", "Buy zone high (₹)"),
+                (plan_cols[2], "Stop-loss", "Stop-loss (₹)"),
+                (plan_cols[3], "Target 1", "Sell / Target 1 (₹)"),
+            ]:
+                value = stock.get(key, np.nan)
+                col.metric(label, f"₹{value:,.2f}" if pd.notna(value) else "—")
+            st.caption(f"Strategy: {stock.get('Strategy', '—')} · {stock.get('Trade instruction', '—')} · Technical {stock.get('Score', '—')}/100 · Investing {stock.get('Investing score', np.nan):.0f}/100" if pd.notna(stock.get("Investing score", np.nan)) else f"Strategy: {stock.get('Strategy', '—')} · {stock.get('Trade instruction', '—')} · Technical {stock.get('Score', '—')}/100 · Investing score unavailable")
+            st.caption(f"52-week range uses up to 252 daily sessions. Fundamental coverage: {stock.get('Investing coverage %', 0):.0f}% (Yahoo snapshot; indicative only).")
 
 
 def score_one(ticker, f, bench_ret):
@@ -557,6 +617,7 @@ if should_run_scan and symbols:
                     res["Signal"] = np.where(res["Score"] >= 70, "WATCH", "AVOID")
                 res["Trading score"] = res.apply(trading_score, axis=1)
                 res["Investing score"] = np.nan
+                res["Investing coverage %"] = 0
                 res["Screener coverage %"] = 0
             else:
                 raise RuntimeError("No symbols returned usable daily price history. Yahoo Finance may be throttling requests, the market data may be unavailable, or the symbol lists may not have loaded.")
@@ -730,7 +791,7 @@ if res is not None:
             top20_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
                           "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Opportunity score", "Score",
                           "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
-            st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
+            render_stock_cards(res, limit=20)
 
             st.subheader("Top 10 by market-cap segment")
             st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
@@ -746,7 +807,7 @@ if res is not None:
                 if segment_rows.empty:
                     st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
                 else:
-                    st.dataframe(segment_rows[recommendation_cols], use_container_width=True, hide_index=True)
+                    render_stock_cards(segment_rows, limit=10)
             st.subheader("Trading watchlist")
             view = res[res["Score"] >= min_score].copy()
             st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200", "10D low"], errors="ignore"), use_container_width=True, hide_index=True)
