@@ -31,7 +31,7 @@ st.warning(
 )
 
 with st.sidebar:
-    st.header("Scanner settings")
+    st.header("Scan controls")\n    st.caption("Choose your scan universe and risk settings here.")
     capital = st.number_input("Trading capital (₹)", min_value=50000, max_value=10000000, value=750000, step=25000)
     risk_pct = st.slider("Planned risk per trade (%)", 0.10, 1.00, 0.50, 0.05)
     min_score = st.slider("Minimum trading score", 40, 95, 70, 5)
@@ -39,7 +39,7 @@ with st.sidebar:
     period = st.selectbox("History", ["1y", "2y", "5y"], index=1)
     refresh = st.button("🔄 Run / refresh scan", use_container_width=True)
 
-st.subheader("1. Automatic stock universe")
+st.subheader("Stock universe")
 st.markdown(
     "The app automatically downloads the official **Nifty 100** and **Nifty Midcap 150** constituent lists. "
     "No universe CSV upload is needed. Constituents are cached for 24 hours; use the refresh button to fetch them again."
@@ -395,7 +395,7 @@ else:
 
 res = st.session_state.scan_results
 
-st.subheader("Dashboard health")
+st.subheader("System status")
 health_cols = st.columns(3)
 health_cols[0].metric("Running build", BUILD_ID)
 latest_build_id = get_latest_github_build_id()
@@ -424,269 +424,290 @@ elif res is None:
 else:
     health_cols[2].metric("Last successful scan", "No usable data")
 
+# Main navigation keeps the phone interface focused and reduces long-page scrolling.
+main_tabs = st.tabs(["Overview", "Stock picks", "Trade setup", "Paper trading", "Fundamentals", "AI research"])
+
 if res is not None:
     if res.empty:
-        st.error("No usable price history returned. Check tickers or retry later.")
+        with main_tabs[0]:
+            st.warning("No usable price history returned. Check tickers or retry later.")
     else:
-        st.caption(f"Last scan: {st.session_state.get('scan_time','')} | Price feed: Yahoo Finance via yfinance; not exchange live data.")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Stocks analysed", len(res))
-        c2.metric("Score ≥ threshold", int((res["Score"] >= min_score).sum()))
-        c3.metric("Overall median score", f"{res['Score'].median():.0f}/100")
+        with main_tabs[0]:
+            st.caption(f"Last scan: {st.session_state.get('scan_time','')} | Price feed: Yahoo Finance via yfinance; not exchange live data.")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Stocks analysed", len(res))
+            c2.metric("Score ≥ threshold", int((res["Score"] >= min_score).sum()))
+            c3.metric("Overall median score", f"{res['Score'].median():.0f}/100")
 
-        st.subheader("Median score by universe")
-        st.caption("Median of the current Score column (technical score), calculated separately for each segment. This is not the combined Opportunity score.")
-        median_segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
-        if use_custom:
-            median_segments = ["Custom list"]
-        median_cols = st.columns(len(median_segments))
-        for median_col, segment in zip(median_cols, median_segments):
-            segment_scores = res.loc[res["Universe segment"] == segment, "Score"].dropna()
-            if segment_scores.empty:
-                median_col.metric(f"{segment} median", "—")
-                median_col.caption("No usable scores")
-            else:
-                median_col.metric(f"{segment} median", f"{segment_scores.median():.0f}/100")
-                median_col.caption(f"{len(segment_scores)} stocks analysed")
+            st.subheader("Median score by universe")
+            st.caption("Median of the current Score column (technical score), calculated separately for each segment. This is not the combined Opportunity score.")
+            median_segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
+            if use_custom:
+                median_segments = ["Custom list"]
+            median_cols = st.columns(len(median_segments))
+            for median_col, segment in zip(median_cols, median_segments):
+                segment_scores = res.loc[res["Universe segment"] == segment, "Score"].dropna()
+                if segment_scores.empty:
+                    median_col.metric(f"{segment} median", "—")
+                    median_col.caption("No usable scores")
+                else:
+                    median_col.metric(f"{segment} median", f"{segment_scores.median():.0f}/100")
+                    median_col.caption(f"{len(segment_scores)} stocks analysed")
 
-        st.subheader("2. Top 20 stock opportunities")
-        st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
-        top20_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
-                      "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
-                      "Trailing P/E", "Forward P/E", "Price / book", "ROE %",
-                      "Debt / equity", "Above 200 DMA"]
-        st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
 
-        st.subheader("3. Three independent Top 10 recommendations")
-        st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
-        recommendation_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
-                               "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
-                               "Forward P/E", "ROE %", "Debt / equity", "Above 200 DMA"]
-        segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
-        if use_custom:
-            segments = ["Custom list"]
-        for segment in segments:
-            segment_rows = res[res["Universe segment"] == segment].sort_values("Opportunity score", ascending=False).head(10)
-            st.markdown(f"**{segment} — Top {len(segment_rows)}**")
-            if segment_rows.empty:
-                st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
-            else:
-                st.dataframe(segment_rows[recommendation_cols], use_container_width=True, hide_index=True)
-        st.subheader("4. Ranked trading watchlist")
-        view = res[res["Score"] >= min_score].copy()
-        st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200"]), use_container_width=True, hide_index=True)
-        st.download_button("Download scan CSV", res.to_csv(index=False), "ai_india_scan.csv", "text/csv")
+        with main_tabs[1]:
+            st.subheader("Top 20 opportunities")
+            st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
+            top20_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
+                          "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
+                          "Trailing P/E", "Forward P/E", "Price / book", "ROE %",
+                          "Debt / equity", "Above 200 DMA"]
+            st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
 
-        st.subheader("5. Trade plan calculator")
-        choices = res["Ticker"].tolist()
-        selected = st.selectbox("Choose a stock", choices)
-        row = res[res["Ticker"] == selected].iloc[0]
-        entry = float(row["Price (₹)"])
-        atr = float(row["ATR"])
-        stop = entry - 2 * atr
-        risk_per_share = max(entry - stop, 0.01)
-        risk_rupees = capital * risk_pct / 100
-        qty = int(risk_rupees // risk_per_share)
-        qty = max(qty, 0)
-        exposure = qty * entry
-        target1 = entry + 2 * risk_per_share
-        target2 = entry + 3 * risk_per_share
-        a,b,c,d = st.columns(4)
-        a.metric("Reference price", f"₹{entry:,.2f}")
-        b.metric("Illustrative stop", f"₹{stop:,.2f}")
-        c.metric("Target 1 (2R)", f"₹{target1:,.2f}")
-        d.metric("Target 2 (3R)", f"₹{target2:,.2f}")
-        st.write(f"**Position size:** {qty:,} shares | **Estimated exposure:** ₹{exposure:,.0f} | **Planned risk:** ₹{qty*risk_per_share:,.0f}")
-        if exposure > capital:
-            st.warning("Position exceeds the entered capital. Reduce quantity; this calculator does not assume leverage.")
-        if row["Score"] < min_score or not row["Above 50 DMA"]:
-            st.warning("This is a calculation example, not a qualifying setup under your current score/trend filters.")
-        st.info("ATR stop/targets are mechanical reference levels only. Check chart structure, liquidity, corporate events, live price and gap risk before any decision.")
+            st.subheader("Top 10 by market-cap segment")
+            st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
+            recommendation_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
+                                   "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
+                                   "Forward P/E", "ROE %", "Debt / equity", "Above 200 DMA"]
+            segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
+            if use_custom:
+                segments = ["Custom list"]
+            for segment in segments:
+                segment_rows = res[res["Universe segment"] == segment].sort_values("Opportunity score", ascending=False).head(10)
+                st.markdown(f"**{segment} — Top {len(segment_rows)}**")
+                if segment_rows.empty:
+                    st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
+                else:
+                    st.dataframe(segment_rows[recommendation_cols], use_container_width=True, hide_index=True)
+            st.subheader("Trading watchlist")
+            view = res[res["Score"] >= min_score].copy()
+            st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200"]), use_container_width=True, hide_index=True)
+            st.download_button("Download scan CSV", res.to_csv(index=False), "ai_india_scan.csv", "text/csv")
 
-        st.subheader("6. Price chart")
-        f = st.session_state.frames.get(selected)
-        if f is not None:
-            chart = f[["Close"]].copy()
-            chart["20 DMA"] = chart["Close"].rolling(20).mean()
-            chart["50 DMA"] = chart["Close"].rolling(50).mean()
-            chart["200 DMA"] = chart["Close"].rolling(200).mean()
-            st.line_chart(chart.tail(180), use_container_width=True)
 
-st.divider()
-st.subheader("7. Paper trading account")
-st.caption("Virtual trading only. Orders use the latest price available in the scan; this is not an exchange execution simulator. Paper account data currently lasts for this Streamlit session and will reset if the app session/server restarts.")
+        with main_tabs[2]:
+            st.subheader("Trade planner")
+            choices = res["Ticker"].tolist()
+            selected = st.selectbox("Choose a stock", choices)
+            row = res[res["Ticker"] == selected].iloc[0]
+            entry = float(row["Price (₹)"])
+            atr = float(row["ATR"])
+            stop = entry - 2 * atr
+            risk_per_share = max(entry - stop, 0.01)
+            risk_rupees = capital * risk_pct / 100
+            qty = int(risk_rupees // risk_per_share)
+            qty = max(qty, 0)
+            exposure = qty * entry
+            target1 = entry + 2 * risk_per_share
+            target2 = entry + 3 * risk_per_share
+            a,b,c,d = st.columns(4)
+            a.metric("Reference price", f"₹{entry:,.2f}")
+            b.metric("Illustrative stop", f"₹{stop:,.2f}")
+            c.metric("Target 1 (2R)", f"₹{target1:,.2f}")
+            d.metric("Target 2 (3R)", f"₹{target2:,.2f}")
+            st.write(f"**Position size:** {qty:,} shares | **Estimated exposure:** ₹{exposure:,.0f} | **Planned risk:** ₹{qty*risk_per_share:,.0f}")
+            if exposure > capital:
+                st.warning("Position exceeds the entered capital. Reduce quantity; this calculator does not assume leverage.")
+            if row["Score"] < min_score or not row["Above 50 DMA"]:
+                st.warning("This is a calculation example, not a qualifying setup under your current score/trend filters.")
+            st.info("ATR stop/targets are mechanical reference levels only. Check chart structure, liquidity, corporate events, live price and gap risk before any decision.")
 
-if "paper_initial_capital" not in st.session_state:
-    st.session_state.paper_initial_capital = 1000000.0
-if "paper_cash" not in st.session_state:
-    st.session_state.paper_cash = float(st.session_state.paper_initial_capital)
-if "paper_trades" not in st.session_state:
-    st.session_state.paper_trades = []
-if "paper_realised_pnl" not in st.session_state:
-    st.session_state.paper_realised_pnl = 0.0
+            st.subheader("Price and moving averages")
+            f = st.session_state.frames.get(selected)
+            if f is not None:
+                chart = f[["Close"]].copy()
+                chart["20 DMA"] = chart["Close"].rolling(20).mean()
+                chart["50 DMA"] = chart["Close"].rolling(50).mean()
+                chart["200 DMA"] = chart["Close"].rolling(200).mean()
+                st.line_chart(chart.tail(180), use_container_width=True)
 
-with st.expander("Paper account settings", expanded=False):
-    new_capital = st.number_input("Starting virtual capital (₹)", min_value=10000, max_value=100000000,
-                                  value=int(st.session_state.paper_initial_capital), step=50000, key="paper_capital_input")
-    if st.button("Apply new capital / reset paper account"):
-        st.session_state.paper_initial_capital = float(new_capital)
-        st.session_state.paper_cash = float(new_capital)
+
+else:
+    with main_tabs[0]:
+        st.info("Run a scan to populate your overview, stock picks and trade setup.")
+
+with main_tabs[3]:
+    st.divider()
+    st.subheader("Paper trading")
+    st.caption("Virtual trading only. Orders use the latest price available in the scan; this is not an exchange execution simulator. Paper account data currently lasts for this Streamlit session and will reset if the app session/server restarts.")
+
+    if "paper_initial_capital" not in st.session_state:
+        st.session_state.paper_initial_capital = 1000000.0
+    if "paper_cash" not in st.session_state:
+        st.session_state.paper_cash = float(st.session_state.paper_initial_capital)
+    if "paper_trades" not in st.session_state:
         st.session_state.paper_trades = []
+    if "paper_realised_pnl" not in st.session_state:
         st.session_state.paper_realised_pnl = 0.0
-        st.success("Paper account reset with the selected virtual capital.")
-        st.rerun()
 
-paper_prices = {}
-if res is not None and not res.empty:
-    paper_prices = dict(zip(res["Ticker"], res["Price (₹)"]))
+    with st.expander("Paper account settings", expanded=False):
+        new_capital = st.number_input("Starting virtual capital (₹)", min_value=10000, max_value=100000000,
+                                      value=int(st.session_state.paper_initial_capital), step=50000, key="paper_capital_input")
+        if st.button("Apply new capital / reset paper account"):
+            st.session_state.paper_initial_capital = float(new_capital)
+            st.session_state.paper_cash = float(new_capital)
+            st.session_state.paper_trades = []
+            st.session_state.paper_realised_pnl = 0.0
+            st.success("Paper account reset with the selected virtual capital.")
+            st.rerun()
 
-paper_positions = {}
-for trade in st.session_state.paper_trades:
-    ticker = trade["Ticker"]
-    pos = paper_positions.setdefault(ticker, {"qty": 0, "cost": 0.0})
-    if trade["Side"] == "BUY":
-        pos["qty"] += trade["Quantity"]
-        pos["cost"] += trade["Quantity"] * trade["Price"] + trade["Fees"]
+    paper_prices = {}
+    if res is not None and not res.empty:
+        paper_prices = dict(zip(res["Ticker"], res["Price (₹)"]))
+
+    paper_positions = {}
+    for trade in st.session_state.paper_trades:
+        ticker = trade["Ticker"]
+        pos = paper_positions.setdefault(ticker, {"qty": 0, "cost": 0.0})
+        if trade["Side"] == "BUY":
+            pos["qty"] += trade["Quantity"]
+            pos["cost"] += trade["Quantity"] * trade["Price"] + trade["Fees"]
+        else:
+            pos["qty"] -= trade["Quantity"]
+            pos["cost"] -= trade["Quantity"] * trade["Average cost"]
+    paper_positions = {k: v for k, v in paper_positions.items() if v["qty"] > 0}
+
+    paper_open_rows = []
+    market_value = 0.0
+    for ticker, pos in paper_positions.items():
+        qty = pos["qty"]
+        avg_cost = pos["cost"] / qty if qty else 0.0
+        ltp = float(paper_prices.get(ticker, avg_cost))
+        value = qty * ltp
+        pnl = value - pos["cost"]
+        market_value += value
+        paper_open_rows.append({"Ticker": ticker, "Quantity": qty, "Average cost (₹)": round(avg_cost, 2),
+                                "Latest scan price (₹)": round(ltp, 2), "Market value (₹)": round(value, 2),
+                                "Unrealised P&L (₹)": round(pnl, 2)})
+    unrealised_pnl = sum(x["Unrealised P&L (₹)"] for x in paper_open_rows)
+    equity = float(st.session_state.paper_cash) + market_value
+    total_pnl = equity - float(st.session_state.paper_initial_capital)
+    p1,p2,p3,p4 = st.columns(4)
+    p1.metric("Virtual account value", f"₹{equity:,.2f}")
+    p2.metric("Available cash", f"₹{st.session_state.paper_cash:,.2f}")
+    p3.metric("Realised P&L", f"₹{st.session_state.paper_realised_pnl:,.2f}")
+    p4.metric("Unrealised P&L", f"₹{unrealised_pnl:,.2f}")
+    st.metric("Total paper P&L", f"₹{total_pnl:,.2f}", delta=f"{total_pnl / st.session_state.paper_initial_capital * 100:.2f}%")
+    st.caption("Indicative simulated costs: 0.05% of trade value on each buy/sell. Taxes, actual brokerage, spread, slippage, circuit limits and execution queues are not fully modelled.")
+
+    if res is not None and not res.empty:
+        with st.form("paper_order_form"):
+            st.markdown("**Place a virtual order**")
+            order_col1, order_col2, order_col3 = st.columns(3)
+            paper_ticker = order_col1.selectbox("Stock", res["Ticker"].tolist(), key="paper_ticker")
+            paper_side = order_col2.selectbox("Side", ["BUY", "SELL"], key="paper_side")
+            paper_qty = order_col3.number_input("Quantity", min_value=1, max_value=1000000, value=1, step=1, key="paper_qty")
+            order_price = float(paper_prices.get(paper_ticker, 0))
+            st.caption(f"Reference execution price: ₹{order_price:,.2f} (latest scan price, not guaranteed live)")
+            submitted = st.form_submit_button("Place paper order")
+        if submitted:
+            trade_value = int(paper_qty) * order_price
+            fees = trade_value * 0.0005
+            if order_price <= 0:
+                st.error("No valid reference price is available for this stock.")
+            elif paper_side == "BUY":
+                total_cost = trade_value + fees
+                if total_cost > st.session_state.paper_cash:
+                    st.error("Insufficient virtual cash for this order.")
+                else:
+                    st.session_state.paper_cash -= total_cost
+                    st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                        "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": order_price,
+                        "Fees": fees, "Average cost": 0.0})
+                    st.success(f"Paper BUY placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}.")
+                    st.rerun()
+            else:
+                held = paper_positions.get(paper_ticker, {}).get("qty", 0)
+                if int(paper_qty) > held:
+                    st.error(f"Cannot sell {paper_qty}; current paper holding is {held} shares.")
+                else:
+                    avg_cost = paper_positions[paper_ticker]["cost"] / held
+                    proceeds = trade_value - fees
+                    realised = proceeds - avg_cost * int(paper_qty)
+                    st.session_state.paper_cash += proceeds
+                    st.session_state.paper_realised_pnl += realised
+                    st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                        "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": order_price,
+                        "Fees": fees, "Average cost": avg_cost})
+                    st.success(f"Paper SELL placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
+                    st.rerun()
     else:
-        pos["qty"] -= trade["Quantity"]
-        pos["cost"] -= trade["Quantity"] * trade["Average cost"]
-paper_positions = {k: v for k, v in paper_positions.items() if v["qty"] > 0}
+        st.info("Run a stock scan first to load reference prices for paper orders.")
 
-paper_open_rows = []
-market_value = 0.0
-for ticker, pos in paper_positions.items():
-    qty = pos["qty"]
-    avg_cost = pos["cost"] / qty if qty else 0.0
-    ltp = float(paper_prices.get(ticker, avg_cost))
-    value = qty * ltp
-    pnl = value - pos["cost"]
-    market_value += value
-    paper_open_rows.append({"Ticker": ticker, "Quantity": qty, "Average cost (₹)": round(avg_cost, 2),
-                            "Latest scan price (₹)": round(ltp, 2), "Market value (₹)": round(value, 2),
-                            "Unrealised P&L (₹)": round(pnl, 2)})
-unrealised_pnl = sum(x["Unrealised P&L (₹)"] for x in paper_open_rows)
-equity = float(st.session_state.paper_cash) + market_value
-total_pnl = equity - float(st.session_state.paper_initial_capital)
-p1,p2,p3,p4 = st.columns(4)
-p1.metric("Virtual account value", f"₹{equity:,.2f}")
-p2.metric("Available cash", f"₹{st.session_state.paper_cash:,.2f}")
-p3.metric("Realised P&L", f"₹{st.session_state.paper_realised_pnl:,.2f}")
-p4.metric("Unrealised P&L", f"₹{unrealised_pnl:,.2f}")
-st.metric("Total paper P&L", f"₹{total_pnl:,.2f}", delta=f"{total_pnl / st.session_state.paper_initial_capital * 100:.2f}%")
-st.caption("Indicative simulated costs: 0.05% of trade value on each buy/sell. Taxes, actual brokerage, spread, slippage, circuit limits and execution queues are not fully modelled.")
+    st.markdown("**Open paper positions**")
+    if paper_open_rows:
+        st.dataframe(pd.DataFrame(paper_open_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No open paper positions.")
+    st.markdown("**Paper trade history**")
+    if st.session_state.paper_trades:
+        history_df = pd.DataFrame(st.session_state.paper_trades)
+        st.dataframe(history_df, use_container_width=True, hide_index=True)
+        st.download_button("Download paper trade history", history_df.to_csv(index=False), "paper_trade_history.csv", "text/csv")
+    else:
+        st.info("No paper trades placed yet.")
 
-if res is not None and not res.empty:
-    with st.form("paper_order_form"):
-        st.markdown("**Place a virtual order**")
-        order_col1, order_col2, order_col3 = st.columns(3)
-        paper_ticker = order_col1.selectbox("Stock", res["Ticker"].tolist(), key="paper_ticker")
-        paper_side = order_col2.selectbox("Side", ["BUY", "SELL"], key="paper_side")
-        paper_qty = order_col3.number_input("Quantity", min_value=1, max_value=1000000, value=1, step=1, key="paper_qty")
-        order_price = float(paper_prices.get(paper_ticker, 0))
-        st.caption(f"Reference execution price: ₹{order_price:,.2f} (latest scan price, not guaranteed live)")
-        submitted = st.form_submit_button("Place paper order")
-    if submitted:
-        trade_value = int(paper_qty) * order_price
-        fees = trade_value * 0.0005
-        if order_price <= 0:
-            st.error("No valid reference price is available for this stock.")
-        elif paper_side == "BUY":
-            total_cost = trade_value + fees
-            if total_cost > st.session_state.paper_cash:
-                st.error("Insufficient virtual cash for this order.")
+
+
+with main_tabs[4]:
+    st.subheader("Fundamentals workspace")
+    st.markdown(
+        "Version 1 deliberately keeps the fundamental score separate from price momentum. "
+        "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
+        "Do not treat incomplete Yahoo Finance company profiles as audited fundamentals."
+    )
+    fund_file = st.file_uploader("Upload fundamentals CSV", type=["csv"], key="fund")
+    if fund_file is not None:
+        try:
+            fund = pd.read_csv(fund_file)
+            required = ["Ticker","SalesGrowthPct","ProfitGrowthPct","ROCEPct","ROEPct","DebtEquity","OCFPositive","ValuationAttractive"]
+            missing = [x for x in required if x not in fund.columns]
+            if missing:
+                st.error("Missing columns: " + ", ".join(missing))
             else:
-                st.session_state.paper_cash -= total_cost
-                st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                    "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": order_price,
-                    "Fees": fees, "Average cost": 0.0})
-                st.success(f"Paper BUY placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}.")
-                st.rerun()
-        else:
-            held = paper_positions.get(paper_ticker, {}).get("qty", 0)
-            if int(paper_qty) > held:
-                st.error(f"Cannot sell {paper_qty}; current paper holding is {held} shares.")
-            else:
-                avg_cost = paper_positions[paper_ticker]["cost"] / held
-                proceeds = trade_value - fees
-                realised = proceeds - avg_cost * int(paper_qty)
-                st.session_state.paper_cash += proceeds
-                st.session_state.paper_realised_pnl += realised
-                st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                    "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": order_price,
-                    "Fees": fees, "Average cost": avg_cost})
-                st.success(f"Paper SELL placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
-                st.rerun()
-else:
-    st.info("Run a stock scan first to load reference prices for paper orders.")
+                def band(x, cuts, pts):
+                    if pd.isna(x): return np.nan
+                    for cut, p in zip(cuts, pts):
+                        if x >= cut: return p
+                    return pts[-1]
+                scores=[]
+                for _,r in fund.iterrows():
+                    parts = {
+                        "Sales": band(r["SalesGrowthPct"], [25,15,8,0], [15,11,7,3]),
+                        "Profit": band(r["ProfitGrowthPct"], [30,20,10,0], [20,15,10,4]),
+                        "ROCE": band(r["ROCEPct"], [25,20,15,10], [20,16,12,6]),
+                        "ROE": band(r["ROEPct"], [20,15,10,5], [10,8,5,2]),
+                        "Debt": 10 if r["DebtEquity"] <= 0.2 else 7 if r["DebtEquity"] <= 0.5 else 4 if r["DebtEquity"] <= 1 else 0,
+                        "OCF": 10 if str(r["OCFPositive"]).lower() in ["true","1","yes","y"] else 0,
+                        "Valuation": 15 if str(r["ValuationAttractive"]).lower() in ["true","1","yes","y"] else 0
+                    }
+                    valid = {k:v for k,v in parts.items() if pd.notna(v)}
+                    total_possible = sum({"Sales":15,"Profit":20,"ROCE":20,"ROE":10,"Debt":10,"OCF":10,"Valuation":15}[k] for k in valid)
+                    normalized = round(sum(valid.values()) / total_possible * 100, 1) if total_possible else np.nan
+                    scores.append({"Ticker":r["Ticker"],"Fundamental score":normalized,"Data coverage %":round(total_possible,1)})
+                fs = pd.DataFrame(scores).sort_values("Fundamental score", ascending=False)
+                st.dataframe(fs, use_container_width=True, hide_index=True)
+                st.download_button("Download fundamental scores", fs.to_csv(index=False), "fundamental_scores.csv", "text/csv")
+        except Exception as e:
+            st.error(f"Could not score fundamentals: {e}")
 
-st.markdown("**Open paper positions**")
-if paper_open_rows:
-    st.dataframe(pd.DataFrame(paper_open_rows), use_container_width=True, hide_index=True)
-else:
-    st.info("No open paper positions.")
-st.markdown("**Paper trade history**")
-if st.session_state.paper_trades:
-    history_df = pd.DataFrame(st.session_state.paper_trades)
-    st.dataframe(history_df, use_container_width=True, hide_index=True)
-    st.download_button("Download paper trade history", history_df.to_csv(index=False), "paper_trade_history.csv", "text/csv")
-else:
-    st.info("No paper trades placed yet.")
 
-st.subheader("8. Long-term fundamentals: upload verified data")
-st.markdown(
-    "Version 1 deliberately keeps the fundamental score separate from price momentum. "
-    "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
-    "Do not treat incomplete Yahoo Finance company profiles as audited fundamentals."
-)
-fund_file = st.file_uploader("Upload fundamentals CSV", type=["csv"], key="fund")
-if fund_file is not None:
-    try:
-        fund = pd.read_csv(fund_file)
-        required = ["Ticker","SalesGrowthPct","ProfitGrowthPct","ROCEPct","ROEPct","DebtEquity","OCFPositive","ValuationAttractive"]
-        missing = [x for x in required if x not in fund.columns]
-        if missing:
-            st.error("Missing columns: " + ", ".join(missing))
-        else:
-            def band(x, cuts, pts):
-                if pd.isna(x): return np.nan
-                for cut, p in zip(cuts, pts):
-                    if x >= cut: return p
-                return pts[-1]
-            scores=[]
-            for _,r in fund.iterrows():
-                parts = {
-                    "Sales": band(r["SalesGrowthPct"], [25,15,8,0], [15,11,7,3]),
-                    "Profit": band(r["ProfitGrowthPct"], [30,20,10,0], [20,15,10,4]),
-                    "ROCE": band(r["ROCEPct"], [25,20,15,10], [20,16,12,6]),
-                    "ROE": band(r["ROEPct"], [20,15,10,5], [10,8,5,2]),
-                    "Debt": 10 if r["DebtEquity"] <= 0.2 else 7 if r["DebtEquity"] <= 0.5 else 4 if r["DebtEquity"] <= 1 else 0,
-                    "OCF": 10 if str(r["OCFPositive"]).lower() in ["true","1","yes","y"] else 0,
-                    "Valuation": 15 if str(r["ValuationAttractive"]).lower() in ["true","1","yes","y"] else 0
-                }
-                valid = {k:v for k,v in parts.items() if pd.notna(v)}
-                total_possible = sum({"Sales":15,"Profit":20,"ROCE":20,"ROE":10,"Debt":10,"OCF":10,"Valuation":15}[k] for k in valid)
-                normalized = round(sum(valid.values()) / total_possible * 100, 1) if total_possible else np.nan
-                scores.append({"Ticker":r["Ticker"],"Fundamental score":normalized,"Data coverage %":round(total_possible,1)})
-            fs = pd.DataFrame(scores).sort_values("Fundamental score", ascending=False)
-            st.dataframe(fs, use_container_width=True, hide_index=True)
-            st.download_button("Download fundamental scores", fs.to_csv(index=False), "fundamental_scores.csv", "text/csv")
-    except Exception as e:
-        st.error(f"Could not score fundamentals: {e}")
 
-st.subheader("9. AI research hand-off")
-st.markdown(
-    "For the top candidates, copy the ticker, scan row, latest results and company filings into ChatGPT. "
-    "Ask it to verify earnings quality, valuation, catalysts and thesis-break conditions. "
-    "The numeric scanner itself is rules-based; it does not claim that an LLM has predicted returns."
-)
-st.code(
-    "Analyse [TICKER] for a 1–6 month swing trade and separately for a 3–5 year investment. "
-    "Verify the latest NSE/BSE filings. Distinguish facts from estimates. "
-    "Review earnings growth, cash flow, debt, valuation, sector risks and corporate events. "
-    "For trading, assess trend, support/resistance, volume, ATR and relative strength. "
-    "Give entry zone, invalidation level, targets and position size. "
-    "If reliable current data is unavailable, say so; do not invent prices.",
-    language="text"
-)
+with main_tabs[5]:
+    st.subheader("AI research prompt")
+    st.markdown(
+        "For the top candidates, copy the ticker, scan row, latest results and company filings into ChatGPT. "
+        "Ask it to verify earnings quality, valuation, catalysts and thesis-break conditions. "
+        "The numeric scanner itself is rules-based; it does not claim that an LLM has predicted returns."
+    )
+    st.code(
+        "Analyse [TICKER] for a 1–6 month swing trade and separately for a 3–5 year investment. "
+        "Verify the latest NSE/BSE filings. Distinguish facts from estimates. "
+        "Review earnings growth, cash flow, debt, valuation, sector risks and corporate events. "
+        "For trading, assess trend, support/resistance, volume, ATR and relative strength. "
+        "Give entry zone, invalidation level, targets and position size. "
+        "If reliable current data is unavailable, say so; do not invent prices.",
+        language="text"
+    )
 
-st.caption("Version 2.2 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+    st.caption("Version 2.2 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
