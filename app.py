@@ -8,7 +8,7 @@ import re
 import requests
 from research_engine import trading_score, backtest_daily_bars
 
-BUILD_ID = "2026-12-31-strategy-trade-levels-v4"
+BUILD_ID = "2026-12-31-pandas-dtype-fix-v8"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -368,7 +368,7 @@ def add_trade_levels(scan):
     defaults = {
         "Strategy": "No valid setup", "Buy zone low (₹)": np.nan, "Buy zone high (₹)": np.nan,
         "Stop-loss (₹)": np.nan, "Sell / Target 1 (₹)": np.nan, "Target 2 (₹)": np.nan,
-        "Risk-reward to T1": np.nan, "Trade instruction": "Wait"
+        "Risk-reward to T1": "—", "Trade instruction": "Wait"
     }
     for col, default in defaults.items():
         scan[col] = default
