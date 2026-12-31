@@ -106,6 +106,122 @@ def get_prices(tickers, hist_period):
         threads=True
     )
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_fundamental_snapshot(ticker):
+    """Fetch a daily-cached snapshot. Yahoo Finance fields can be missing or revised."""
+    try:
+        info = yf.Ticker(ticker).get_info()
+        def num(key):
+            value = info.get(key)
+            try:
+                return float(value) if value is not None else np.nan
+            except (TypeError, ValueError):
+                return np.nan
+        return {
+            "ROE %": num("returnOnEquity") * 100,
+            "Revenue growth %": num("revenueGrowth") * 100,
+            "Earnings growth %": num("earningsGrowth") * 100,
+            "Debt / equity": num("debtToEquity") / 100 if num("debtToEquity") > 10 else num("debtToEquity"),
+            "Trailing P/E": num("trailingPE"),
+            "Forward P/E": num("forwardPE"),
+            "Price / book": num("priceToBook"),
+            "Operating margin %": num("operatingMargins") * 100,
+            "Market cap": num("marketCap"),
+            "Sector": info.get("sector", "—"),
+        }
+    except Exception:
+        return {
+            "ROE %": np.nan, "Revenue growth %": np.nan, "Earnings growth %": np.nan,
+            "Debt / equity": np.nan, "Trailing P/E": np.nan, "Forward P/E": np.nan,
+            "Price / book": np.nan, "Operating margin %": np.nan,
+            "Market cap": np.nan, "Sector": "Unavailable"
+        }
+
+def score_fundamentals(row):
+    """Transparent relative screen; missing fields are excluded and coverage is shown."""
+    points, possible = 0.0, 0.0
+    def add(value, thresholds, scores, max_points):
+        nonlocal points, possible
+        if pd.isna(value):
+            return
+        possible += max_points
+        for threshold, score in zip(thresholds, scores):
+            if value >= threshold:
+                points += score
+                return
+        points += scores[-1]
+    add(row.get("ROE %", np.nan), [20, 15, 10, 0], [20, 16, 11, 4], 20)
+    add(row.get("Revenue growth %", np.nan), [20, 10, 0, -100], [20, 15, 10, 2], 20)
+    add(row.get("Earnings growth %", np.nan), [25, 10, 0, -100], [20, 15, 10, 2], 20)
+    debt = row.get("Debt / equity", np.nan)
+    if pd.notna(debt):
+        possible += 15
+        points += 15 if debt <= 0.5 else 11 if debt <= 1 else 6 if debt <= 2 else 0
+    margin = row.get("Operating margin %", np.nan)
+    add(margin, [20, 12, 5, 0], [15, 12, 7, 2], 15)
+    pe = row.get("Forward P/E", np.nan)
+    if pd.isna(pe):
+        pe = row.get("Trailing P/E", np.nan)
+    if pd.notna(pe) and pe > 0:
+        possible += 10
+        points += 10 if pe <= 20 else 7 if pe <= 30 else 4 if pe <= 45 else 0
+    if possible == 0:
+        return np.nan, 0
+    return round(points / possible * 100, 1), round(possible)
+
+def enrich_opportunities(scan):
+    scan = scan.copy()
+    fields = ["ROE %", "Revenue growth %", "Earnings growth %", "Debt / equity",
+              "Trailing P/E", "Forward P/E", "Price / book", "Operating margin %",
+              "Market cap", "Sector"]
+    for field in fields:
+        scan[field] = np.nan if field != "Sector" else "Not fetched"
+    # Fundamentals are fetched for the strongest 40 technical candidates only,
+    # then cached for 24 hours to limit requests and keep refreshes practical.
+    candidates = scan.nlargest(min(40, len(scan)), "Score")
+    if not candidates.empty:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with st.spinner("Checking fundamental quality and valuation for the leading candidates..."):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                jobs = {pool.submit(get_fundamental_snapshot, ticker): ticker for ticker in candidates["Ticker"]}
+                snapshots = {}
+                for job in as_completed(jobs):
+                    ticker = jobs[job]
+                    try:
+                        snapshots[ticker] = job.result()
+                    except Exception:
+                        snapshots[ticker] = {}
+        for idx, row in scan.iterrows():
+            snapshot = snapshots.get(row["Ticker"])
+            if snapshot:
+                for field in fields:
+                    scan.at[idx, field] = snapshot.get(field, np.nan)
+    fundamentals, coverage = [], []
+    for _, row in scan.iterrows():
+        score, covered = score_fundamentals(row)
+        fundamentals.append(score)
+        coverage.append(covered)
+    scan["Fundamental score"] = fundamentals
+    scan["Fundamental coverage"] = coverage
+    scan["Opportunity score"] = [
+        round(0.65 * tech + 0.35 * fund, 1) if pd.notna(fund) and cov >= 60
+        else round(0.75 * tech, 1)
+        for tech, fund, cov in zip(scan["Score"], scan["Fundamental score"], scan["Fundamental coverage"])
+    ]
+    signals = []
+    for _, row in scan.iterrows():
+        fund = row["Fundamental score"]
+        coverage_ok = row["Fundamental coverage"] >= 60
+        if (row["Score"] >= 80 and row["Above 50 DMA"] and row["Above 200 DMA"]
+                and 50 <= row["RSI"] <= 70 and pd.notna(fund) and coverage_ok and fund >= 65):
+            signals.append("BUY CANDIDATE")
+        elif row["Score"] < 60 or not row["Above 200 DMA"]:
+            signals.append("AVOID")
+        else:
+            signals.append("WATCH")
+    scan["Signal"] = signals
+    return scan.sort_values("Opportunity score", ascending=False).reset_index(drop=True)
+
 def get_frame(raw, ticker, n):
     if raw is None or raw.empty:
         return None
@@ -219,6 +335,7 @@ if should_run_scan and symbols:
             res = pd.DataFrame(rows)
             if not res.empty:
                 res = res.sort_values("Score", ascending=False).reset_index(drop=True)
+                res = enrich_opportunities(res)
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
@@ -239,12 +356,19 @@ if res is not None:
         c1.metric("Stocks analysed", len(res))
         c2.metric("Score ≥ threshold", int((res["Score"] >= min_score).sum()))
         c3.metric("Median score", f"{res['Score'].median():.0f}/100")
-        st.subheader("2. Ranked trading watchlist")
+        st.subheader("2. Top 20 stock opportunities")
+        st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
+        top20_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
+                      "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
+                      "Trailing P/E", "Forward P/E", "Price / book", "ROE %",
+                      "Debt / equity", "Above 200 DMA"]
+        st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
+        st.subheader("3. Ranked trading watchlist")
         view = res[res["Score"] >= min_score].copy()
         st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200"]), use_container_width=True, hide_index=True)
         st.download_button("Download scan CSV", res.to_csv(index=False), "ai_india_scan.csv", "text/csv")
 
-        st.subheader("3. Trade plan calculator")
+        st.subheader("4. Trade plan calculator")
         choices = res["Ticker"].tolist()
         selected = st.selectbox("Choose a stock", choices)
         row = res[res["Ticker"] == selected].iloc[0]
@@ -270,7 +394,7 @@ if res is not None:
             st.warning("This is a calculation example, not a qualifying setup under your current score/trend filters.")
         st.info("ATR stop/targets are mechanical reference levels only. Check chart structure, liquidity, corporate events, live price and gap risk before any decision.")
 
-        st.subheader("4. Price chart")
+        st.subheader("5. Price chart")
         f = st.session_state.frames.get(selected)
         if f is not None:
             chart = f[["Close"]].copy()
@@ -280,7 +404,7 @@ if res is not None:
             st.line_chart(chart.tail(180), use_container_width=True)
 
 st.divider()
-st.subheader("5. Long-term fundamentals: upload verified data")
+st.subheader("6. Long-term fundamentals: upload verified data")
 st.markdown(
     "Version 1 deliberately keeps the fundamental score separate from price momentum. "
     "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
@@ -321,7 +445,7 @@ if fund_file is not None:
     except Exception as e:
         st.error(f"Could not score fundamentals: {e}")
 
-st.subheader("6. AI research hand-off")
+st.subheader("7. AI research hand-off")
 st.markdown(
     "For the top candidates, copy the ticker, scan row, latest results and company filings into ChatGPT. "
     "Ask it to verify earnings quality, valuation, catalysts and thesis-break conditions. "
@@ -337,4 +461,4 @@ st.code(
     language="text"
 )
 
-st.caption("Version 1 limitations: no broker login, no order placement, no real-time exchange feed, no automatic fundamental-data verification, and no guaranteed persistence of scan history. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+st.caption("Version 2 limitations: no broker login, no order placement, no real-time exchange feed, no automatic fundamental-data verification, and no guaranteed persistence of scan history. Use official NSE/BSE filings and live Zerodha quotes before trading.")
