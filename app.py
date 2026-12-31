@@ -994,14 +994,29 @@ with main_tabs[6]:
 with main_tabs[7]:
     st.subheader("Analyse any NSE / BSE stock")
     st.caption("Enter a symbol even if it is outside the recommended universes. Analysis uses daily Yahoo Finance history and a cached Yahoo fundamentals snapshot; verify figures with exchange filings and live broker quotes.")
+    # Searchable dropdown for the loaded NSE/BSE universe, with a manual-entry fallback.
+    dropdown_symbols = sorted({str(t).upper() for t in symbols if isinstance(t, str) and t.strip()})
+    dropdown_labels = ["Type a symbol not shown below"] + dropdown_symbols
     with st.form("single_stock_analysis_form"):
+        selected_symbol = st.selectbox(
+            "Choose a stock (search by typing)",
+            dropdown_labels,
+            help="The dropdown contains symbols loaded for the current scan. Choose the manual option for any other NSE/BSE-listed stock."
+        )
+        manual_entry = selected_symbol == "Type a symbol not shown below"
         input_col1, input_col2 = st.columns([2, 1])
-        manual_symbol = input_col1.text_input("Stock symbol", placeholder="e.g. RELIANCE, TCS, ZOMATO").strip().upper()
-        exchange = input_col2.selectbox("Exchange", ["NSE", "BSE"])
+        if manual_entry:
+            manual_symbol = input_col1.text_input("Enter stock symbol", placeholder="e.g. RELIANCE, TCS, ZOMATO").strip().upper()
+            exchange = input_col2.selectbox("Exchange", ["NSE", "BSE"])
+        else:
+            manual_symbol = selected_symbol.rsplit(".", 1)[0] if selected_symbol.endswith((".NS", ".BO")) else selected_symbol
+            exchange = "BSE" if selected_symbol.endswith(".BO") else "NSE"
+            input_col1.info(f"Selected: {manual_symbol} · {exchange}")
+            input_col2.caption("Exchange detected from the selected symbol.")
         analyse_clicked = st.form_submit_button("Analyse stock", type="primary", use_container_width=True)
     if analyse_clicked:
         if not manual_symbol or not re.fullmatch(r"[A-Z0-9&.-]{1,30}", manual_symbol):
-            st.error("Enter a valid stock symbol without spaces.")
+            st.error("Select a stock or enter a valid symbol without spaces.")
         else:
             manual_ticker = manual_symbol if manual_symbol.endswith((".NS", ".BO")) else manual_symbol + (".NS" if exchange == "NSE" else ".BO")
             with st.spinner(f"Fetching daily history and fundamentals for {manual_ticker}..."):
