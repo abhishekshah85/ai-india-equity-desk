@@ -24,35 +24,75 @@ with st.sidebar:
     period = st.selectbox("History", ["1y", "2y", "5y"], index=1)
     refresh = st.button("🔄 Run / refresh scan", use_container_width=True)
 
-st.subheader("1. Load your stock universe")
+st.subheader("1. Automatic stock universe")
 st.markdown(
-    "Upload a CSV containing a `Symbol` column. Use Yahoo Finance NSE tickers such as "
-    "`RELIANCE.NS`. You can also paste symbols below. Download current constituents from "
-    "[Nifty Indices](https://www.niftyindices.com/indices/equity/broad-based-indices)."
+    "The app automatically downloads the official **Nifty 100** and **Nifty Midcap 150** constituent lists. "
+    "No universe CSV upload is needed. Constituents are cached for 24 hours; use the refresh button to fetch them again."
 )
 
-uploaded = st.file_uploader("Upload universe CSV", type=["csv"])
-default_symbols = "RELIANCE.NS,TCS.NS,HDFCBANK.NS,ICICIBANK.NS,INFY.NS,LT.NS,BHARTIARTL.NS,SBIN.NS,ETERNAL.NS,BEL.NS"
-manual = st.text_area("Or paste comma-separated Yahoo Finance tickers", value=default_symbols, height=80)
+import requests
 
-symbols = []
-if uploaded is not None:
-    try:
-        u = pd.read_csv(uploaded)
-        col = next((c for c in u.columns if c.strip().lower() in ["symbol", "ticker", "yahoo_ticker"]), None)
-        if col:
-            symbols = u[col].dropna().astype(str).str.strip().tolist()
-            symbols = [s if s.endswith(".NS") or s.startswith("^") else s + ".NS" for s in symbols]
-        else:
-            st.error("CSV needs a column named Symbol.")
-    except Exception as e:
-        st.error(f"Could not read CSV: {e}")
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_official_universe():
+    sources = {
+        "Nifty 100": "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv",
+        "Nifty Midcap 150": "https://www.niftyindices.com/IndexConstituent/ind_niftymidcap150list.csv",
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Accept": "text/csv,text/plain,*/*",
+        "Referer": "https://www.niftyindices.com/",
+    }
+    combined = []
+    counts = {}
+    for index_name, url in sources.items():
+        response = requests.get(url, headers=headers, timeout=30)
+        response.raise_for_status()
+        if "html" in response.headers.get("Content-Type", "").lower() or response.text.lstrip().lower().startswith("<!doctype html"):
+            raise ValueError(f"{index_name} source returned a web page instead of a CSV.")
+        from io import StringIO
+        data = pd.read_csv(StringIO(response.text))
+        symbol_col = next((c for c in data.columns if c.strip().lower() == "symbol"), None)
+        if symbol_col is None:
+            raise ValueError(f"{index_name} CSV has no Symbol column.")
+        values = data[symbol_col].dropna().astype(str).str.strip().str.upper()
+        values = [v for v in values if v and v.replace(".", "").replace("-", "").isalnum()]
+        minimum = 80 if index_name == "Nifty 100" else 120
+        maximum = 180
+        if not minimum <= len(values) <= maximum:
+            raise ValueError(f"{index_name} returned an unexpected number of symbols ({len(values)}); refusing to load an incomplete list.")
+        counts[index_name] = len(values)
+        combined.extend(v + ".NS" for v in values)
+    return list(dict.fromkeys(combined)), counts
 
-if not symbols:
-    symbols = [s.strip().upper() for s in manual.split(",") if s.strip()]
+if refresh:
+    load_official_universe.clear()
+
+try:
+    official_symbols, index_counts = load_official_universe()
+    st.success(
+        f"Loaded {index_counts['Nifty 100']} Nifty 100 + "
+        f"{index_counts['Nifty Midcap 150']} Nifty Midcap 150 constituents "
+        f"({len(official_symbols)} unique stocks)."
+    )
+    st.caption("Source: NSE Indices constituent CSV files. Constituent list cache: 24 hours.")
+except Exception as e:
+    official_symbols = []
+    st.error(f"Could not retrieve the official index lists: {e}")
+    st.info("You can temporarily enter symbols manually below. The app will not silently substitute a demo list.")
+
+with st.expander("Optional: use a custom list of NSE symbols"):
+    use_custom = st.checkbox("Use my custom stock list instead of the official indices")
+    custom_text = st.text_area("Comma-separated symbols (e.g. RELIANCE, TCS, INFY)", height=70)
+
+if use_custom:
+    symbols = [s.strip().upper() for s in custom_text.split(",") if s.strip()]
+    symbols = [s if s.endswith(".NS") or s.startswith("^") else s + ".NS" for s in symbols]
+else:
+    symbols = official_symbols
 
 symbols = list(dict.fromkeys(symbols))[:max_symbols]
-st.caption(f"{len(symbols)} symbols loaded. The starter list is only a demo; replace it with the official current index constituents.")
+st.caption(f"{len(symbols)} symbols selected for this scan (maximum set in the sidebar).")
 
 @st.cache_data(ttl=900, show_spinner=False)
 def get_prices(tickers, hist_period):
