@@ -6,8 +6,9 @@ from streamlit_autorefresh import st_autorefresh
 from datetime import date
 import re
 import requests
+from research_engine import load_screener_csv, investment_score, trading_score, backtest_daily_bars
 
-BUILD_ID = "2026-12-31-health-clock-v1"
+BUILD_ID = "2026-12-31-balanced-research-v2"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -436,7 +437,7 @@ else:
     health_cols[2].metric("Last successful scan", "No usable data")
 
 # Main navigation keeps the phone interface focused and reduces long-page scrolling.
-main_tabs = st.tabs(["Overview", "Stock picks", "Trade setup", "Paper trading", "Fundamentals", "AI research"])
+main_tabs = st.tabs(["Overview", "Stock picks", "Trade setup", "Paper trading", "Fundamentals", "AI research", "Backtesting"])
 
 if res is not None:
     if res.empty:
@@ -761,7 +762,30 @@ with main_tabs[3]:
 
 
 with main_tabs[4]:
-    st.subheader("Fundamentals workspace")
+    st.subheader("Screener.in fundamentals import")
+    st.markdown("Export your company data from Screener.in as CSV and upload it here. This uses your own export; the app does not scrape Screener or request your login credentials.")
+    screener_file = st.file_uploader("Upload Screener.in CSV export", type=["csv"], key="screener_csv")
+    if screener_file is not None:
+        try:
+            screener_data = load_screener_csv(screener_file)
+            scored_rows = []
+            for _, sr in screener_data.iterrows():
+                score, coverage = investment_score(sr)
+                scored_rows.append({"Ticker": sr["ticker"] + ".NS", "Investing score": score,
+                                    "Data coverage %": coverage, "ROCE %": sr.get("roce", np.nan),
+                                    "ROE %": sr.get("roe", np.nan), "Sales growth %": sr.get("sales_growth", np.nan),
+                                    "Profit growth %": sr.get("profit_growth", np.nan), "Debt/equity": sr.get("debt_equity", np.nan),
+                                    "Interest coverage": sr.get("interest_coverage", np.nan), "P/E": sr.get("pe", np.nan)})
+            screener_scores = pd.DataFrame(scored_rows).sort_values("Investing score", ascending=False)
+            st.success(f"Imported {len(screener_scores)} companies from your Screener CSV.")
+            st.caption("Source: user-uploaded Screener export. Confirm the export date and consolidated/standalone basis in Screener before relying on comparisons.")
+            st.dataframe(screener_scores, use_container_width=True, hide_index=True)
+            st.download_button("Download Screener investing scores", screener_scores.to_csv(index=False), "screener_investing_scores.csv", "text/csv")
+        except Exception as e:
+            st.error(f"Could not read this Screener export: {e}")
+    st.divider()
+    st.subheader("Existing manual fundamentals CSV")
+
     st.markdown(
         "Version 1 deliberately keeps the fundamental score separate from price momentum. "
         "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
@@ -822,3 +846,22 @@ with main_tabs[5]:
     )
 
     st.caption("Version 2.2 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+
+
+with main_tabs[6]:
+    st.subheader("Historical strategy backtest")
+    st.caption("Daily-bar research simulation: signal at close, enter next session, fixed holding period, round-trip brokerage/fees and slippage assumptions. Results are not live performance.")
+    hold_days = st.slider("Holding period (sessions)", 5, 60, 20, 5)
+    fee_bps = st.number_input("Fees / taxes assumption per side (basis points)", min_value=0, max_value=100, value=10, step=1)
+    slip_bps = st.number_input("Slippage assumption per side (basis points)", min_value=0, max_value=100, value=10, step=1)
+    if st.button("Run backtest on current price history", key="run_backtest"):
+        frames_for_test = st.session_state.get("frames", {})
+        with st.spinner("Running historical simulation on available daily candles..."):
+            bt_trades, bt_summary = backtest_daily_bars(frames_for_test, holding_days=hold_days, fee_bps=fee_bps, slippage_bps=slip_bps)
+        if bt_trades.empty:
+            st.warning("Not enough historical price data or no qualifying setups were found.")
+        else:
+            st.json(bt_summary)
+            st.dataframe(bt_trades, use_container_width=True, hide_index=True)
+            st.download_button("Download backtest trades", bt_trades.to_csv(index=False), "equity_desk_backtest.csv", "text/csv")
+    st.info("This first backtest is a baseline only: long-only trend/momentum, fixed holding period, no point-in-time fundamentals, no portfolio-level capital allocation, and no survivorship-bias correction. Do not treat its results as a validated strategy.");
