@@ -6,9 +6,9 @@ from streamlit_autorefresh import st_autorefresh
 from datetime import date
 import re
 import requests
-from research_engine import load_screener_csv, investment_score, trading_score, backtest_daily_bars
+from research_engine import trading_score, backtest_daily_bars
 
-BUILD_ID = "2026-12-31-balanced-research-v2"
+BUILD_ID = "2026-12-31-live-index-home-v3"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -41,8 +41,7 @@ with st.sidebar:
     period = st.selectbox("History", ["1y", "2y", "5y"], index=1)
     refresh = st.button("🔄 Run / refresh scan", use_container_width=True)
     st.divider()
-    st.caption("Optional: upload your Screener.in CSV export to enrich long-term investing scores.")
-    screener_file = st.file_uploader("Screener.in CSV", type=["csv"], key="screener_csv_main")
+    st.caption("Index snapshot uses Yahoo Finance intraday quotes when available; timestamps and fallback status are displayed.")
 
 st.subheader("Stock universe")
 st.markdown(
@@ -152,6 +151,55 @@ def get_prices(tickers, hist_period):
         auto_adjust=True, group_by="ticker", progress=False,
         threads=True
     )
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_live_index_snapshot():
+    """Best-effort near-live index snapshot; Yahoo intraday availability/delay is not guaranteed."""
+    indices = {
+        "Nifty 50": "^NSEI",
+        "Bank Nifty": "^NSEBANK",
+        "Nifty IT": "^CNXIT",
+        "Nifty 500": "^CRSLDX",
+    }
+    symbols = list(indices.values())
+    intraday = yf.download(symbols, period="1d", interval="1m", auto_adjust=True,
+                           group_by="ticker", progress=False, threads=True)
+    daily = yf.download(symbols, period="5d", interval="1d", auto_adjust=True,
+                        group_by="ticker", progress=False, threads=True)
+    rows = []
+    for label, ticker in indices.items():
+        try:
+            if isinstance(intraday.columns, pd.MultiIndex):
+                intraday_frame = intraday[ticker] if ticker in intraday.columns.get_level_values(0) else intraday.xs(ticker, axis=1, level=-1)
+            else:
+                intraday_frame = intraday
+            if isinstance(daily.columns, pd.MultiIndex):
+                daily_frame = daily[ticker] if ticker in daily.columns.get_level_values(0) else daily.xs(ticker, axis=1, level=-1)
+            else:
+                daily_frame = daily
+            intraday_close = intraday_frame["Close"].dropna() if "Close" in intraday_frame else pd.Series(dtype=float)
+            daily_close = daily_frame["Close"].dropna() if "Close" in daily_frame else pd.Series(dtype=float)
+            if intraday_close.empty and daily_close.empty:
+                raise ValueError("No quote")
+            if not intraday_close.empty:
+                price = float(intraday_close.iloc[-1])
+                stamp = intraday_close.index[-1]
+                source_status = "Intraday"
+            else:
+                price = float(daily_close.iloc[-1])
+                stamp = daily_close.index[-1]
+                source_status = "Daily fallback"
+            previous_close = float(daily_close.iloc[-2]) if len(daily_close) >= 2 else np.nan
+            change = price - previous_close if pd.notna(previous_close) else np.nan
+            change_pct = change / previous_close * 100 if pd.notna(previous_close) and previous_close else np.nan
+            rows.append({"Index": label, "Price": price, "Change": change, "Change %": change_pct,
+                         "Timestamp": pd.Timestamp(stamp).strftime("%d %b %Y, %I:%M %p"),
+                         "Quote type": source_status})
+        except Exception:
+            rows.append({"Index": label, "Price": np.nan, "Change": np.nan, "Change %": np.nan,
+                         "Timestamp": "Unavailable", "Quote type": "Unavailable"})
+    return pd.DataFrame(rows)
+
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_fundamental_snapshot(ticker):
@@ -352,16 +400,6 @@ def score_one(ticker, f, bench_ret):
         "SMA20": sma20, "SMA50": sma50, "SMA200": sma200
     }
 
-if screener_file is not None:
-    try:
-        st.session_state.screener_fundamentals = load_screener_csv(screener_file)
-        st.session_state.screener_import_error = None
-    except Exception as exc:
-        st.session_state.screener_import_error = str(exc)
-        st.session_state.screener_fundamentals = None
-if st.session_state.get("screener_import_error"):
-    st.sidebar.error("Screener CSV: " + st.session_state.screener_import_error)
-
 if "scan_results" not in st.session_state:
     st.session_state.scan_results = None
 
@@ -401,14 +439,6 @@ if should_run_scan and symbols:
                 res["Trading score"] = res.apply(trading_score, axis=1)
                 res["Investing score"] = np.nan
                 res["Screener coverage %"] = 0
-                screener_data = st.session_state.get("screener_fundamentals")
-                if screener_data is not None and not screener_data.empty:
-                    score_map = {str(sr["ticker"]).upper(): investment_score(sr) for _, sr in screener_data.iterrows()}
-                    for ridx, scan_row in res.iterrows():
-                        key = str(scan_row["Ticker"]).replace(".NS", "").upper()
-                        if key in score_map:
-                            res.at[ridx, "Investing score"] = score_map[key][0]
-                            res.at[ridx, "Screener coverage %"] = score_map[key][1]
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
@@ -436,17 +466,6 @@ if res is not None and not res.empty and "Trading score" not in res.columns:
 if res is not None and not res.empty and "Investing score" not in res.columns:
     res = res.copy()
     res["Investing score"] = np.nan
-    res["Screener coverage %"] = 0
-if res is not None and not res.empty:
-    screener_data = st.session_state.get("screener_fundamentals")
-    if screener_data is not None and not screener_data.empty:
-        score_map = {str(sr["ticker"]).upper(): investment_score(sr) for _, sr in screener_data.iterrows()}
-        for ridx, scan_row in res.iterrows():
-            key = str(scan_row["Ticker"]).replace(".NS", "").upper()
-            if key in score_map:
-                res.at[ridx, "Investing score"] = score_map[key][0]
-                res.at[ridx, "Screener coverage %"] = score_map[key][1]
-
 st.subheader("System status")
 health_cols = st.columns(3)
 health_cols[0].metric("Running build", BUILD_ID)
@@ -486,6 +505,18 @@ if res is not None:
     else:
         with main_tabs[0]:
             st.caption(f"Last scan: {st.session_state.get('scan_time','')} | Price feed: Yahoo Finance daily candles; not live exchange data.")
+            st.subheader("Live index snapshot")
+            index_snapshot = get_live_index_snapshot()
+            index_cols = st.columns(4)
+            for index_col, (_, index_row) in zip(index_cols, index_snapshot.iterrows()):
+                if pd.notna(index_row["Price"]):
+                    delta_text = f"{index_row['Change']:+,.2f} ({index_row['Change %']:+.2f}%)" if pd.notna(index_row["Change %"]) else None
+                    index_col.metric(index_row["Index"], f"{index_row['Price']:,.2f}", delta=delta_text)
+                    index_col.caption(f"{index_row['Quote type']} · {index_row['Timestamp']}")
+                else:
+                    index_col.metric(index_row["Index"], "Unavailable")
+                    index_col.caption("Quote could not be retrieved")
+            st.caption("Source: Yahoo Finance. Intraday quotes may be delayed or unavailable; this is not an exchange-guaranteed live feed. Use your broker's live quote before trading.")
             st.subheader("Market pulse")
             pulse_cols = st.columns(4)
             pulse_cols[0].metric("Market trend", st.session_state.get("market_regime", "Unavailable"))
@@ -518,7 +549,7 @@ if res is not None:
                     st.info("Insufficient fundamental data for long-term ranking. This is not a substitute for filing-based research.")
                 else:
                     st.dataframe(long_candidates[[c for c in ["Ticker", "Investing score", "Screener coverage %", "Fundamental score", "Fundamental coverage", "ROE %", "Revenue growth %", "Forward P/E"] if c in long_candidates.columns]], use_container_width=True, hide_index=True)
-                st.caption("Screener CSV scores take priority when available; otherwise this list uses Yahoo Finance snapshots. Check export date, reporting basis and filings.")
+                st.caption("Fundamentals are indicative Yahoo Finance snapshots; verify reporting periods, consolidated figures and ratios against company filings.")
 
             st.markdown("#### Sector strength")
             sector_data = res[res["Sector"].notna() & ~res["Sector"].isin(["—", "Unavailable", "Not fetched"])].groupby("Sector").agg(
@@ -806,15 +837,7 @@ with main_tabs[3]:
 
 with main_tabs[4]:
     st.subheader("Fundamentals workspace")
-    st.markdown("Screener.in data is imported from your CSV export using the sidebar uploader. No password, unofficial API or website scraping is used.")
-    screener_data = st.session_state.get("screener_fundamentals")
-    if screener_data is not None and not screener_data.empty:
-        st.success(f"Screener dataset loaded: {len(screener_data)} companies.")
-        st.caption("Match is by NSE ticker/Symbol. If your export only has company names, add an NSE ticker column before upload; no fuzzy name matching is used.")
-        st.dataframe(screener_data, use_container_width=True, hide_index=True)
-        st.download_button("Download imported Screener data", screener_data.to_csv(index=False), "screener_import.csv", "text/csv")
-    else:
-        st.info("Upload a Screener CSV in the sidebar. Include a Ticker, Symbol or NSE Code column for safe matching.")
+    st.markdown("Fundamental data is sourced from Yahoo Finance snapshots; verify key figures against official company filings.")
     st.divider()
     st.subheader("Manual fundamentals CSV")
     st.caption("Legacy template-based scoring is retained for compatibility.")
