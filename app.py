@@ -8,7 +8,7 @@ import re
 import requests
 from research_engine import trading_score, backtest_daily_bars
 
-BUILD_ID = "2026-12-31-live-index-home-v3"
+BUILD_ID = "2026-12-31-strategy-trade-levels-v4"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -319,6 +319,7 @@ def enrich_opportunities(scan):
         else:
             signals.append("WATCH")
     scan["Signal"] = signals
+    scan = add_trade_levels(scan)
     return scan.sort_values("Opportunity score", ascending=False).reset_index(drop=True)
 
 def get_frame(raw, ticker, n):
@@ -338,6 +339,58 @@ def get_frame(raw, ticker, n):
         return f if len(f) >= n else None
     except Exception:
         return None
+
+def add_trade_levels(scan):
+    """Create rule-based daily swing levels; these are plans, not live executable orders."""
+    scan = scan.copy()
+    defaults = {
+        "Strategy": "No valid setup", "Buy zone low (₹)": np.nan, "Buy zone high (₹)": np.nan,
+        "Stop-loss (₹)": np.nan, "Sell / Target 1 (₹)": np.nan, "Target 2 (₹)": np.nan,
+        "Risk-reward to T1": np.nan, "Trade instruction": "Wait"
+    }
+    for col, default in defaults.items():
+        scan[col] = default
+    for idx, row in scan.iterrows():
+        price, atr = row.get("Price (₹)"), row.get("ATR")
+        if pd.isna(price) or pd.isna(atr) or price <= 0 or atr <= 0:
+            continue
+        above50, above200 = bool(row.get("Above 50 DMA", False)), bool(row.get("Above 200 DMA", False))
+        rsi, volratio = row.get("RSI", np.nan), row.get("Volume / 20D avg", np.nan)
+        if not (above50 and above200) or pd.isna(rsi) or rsi >= 75:
+            continue
+        if bool(row.get("20D breakout", False)) and pd.notna(volratio) and volratio >= 1.2:
+            strategy = "20-day high breakout"
+            buy_low, buy_high = float(price), float(price + 0.25 * atr)
+            instruction = "Buy only on breakout confirmation"
+        else:
+            sma20 = row.get("SMA20", np.nan)
+            if pd.isna(sma20):
+                continue
+            strategy = "20-DMA trend pullback"
+            buy_low = max(0.01, float(sma20 - 0.25 * atr))
+            buy_high = float(sma20 + 0.25 * atr)
+            if price > buy_high + atr:
+                instruction = "Wait for pullback; do not chase"
+            else:
+                instruction = "Buy only if price holds the zone"
+        swing_low = row.get("10D low", np.nan)
+        technical_stop = float(buy_low - 1.5 * atr)
+        if pd.notna(swing_low) and swing_low > 0:
+            technical_stop = min(technical_stop, float(swing_low - 0.1 * atr))
+        if technical_stop <= 0 or technical_stop >= buy_low:
+            continue
+        entry = (buy_low + buy_high) / 2
+        risk = entry - technical_stop
+        scan.at[idx, "Strategy"] = strategy
+        scan.at[idx, "Buy zone low (₹)"] = round(buy_low, 2)
+        scan.at[idx, "Buy zone high (₹)"] = round(buy_high, 2)
+        scan.at[idx, "Stop-loss (₹)"] = round(technical_stop, 2)
+        scan.at[idx, "Sell / Target 1 (₹)"] = round(entry + 2 * risk, 2)
+        scan.at[idx, "Target 2 (₹)"] = round(entry + 3 * risk, 2)
+        scan.at[idx, "Risk-reward to T1"] = "1:2"
+        scan.at[idx, "Trade instruction"] = instruction
+    return scan
+
 
 def score_one(ticker, f, bench_ret):
     close = f["Close"].dropna()
@@ -380,6 +433,7 @@ def score_one(ticker, f, bench_ret):
     atr = float(tr.rolling(14).mean().iloc[-1])
     atr_pct = atr / px if px else np.nan
 
+    low10 = float(low.rolling(10).min().iloc[-1])
     # Transparent 100-point heuristic. These are screening scores, not probabilities.
     momentum_pts = 20 if ret63 >= 0.20 else 15 if ret63 >= 0.10 else 10 if ret63 > 0 else 4 if ret63 > -0.10 else 0
     rs_pts = 20 if rs >= 0.15 else 15 if rs >= 0.07 else 10 if rs > 0 else 3 if rs > -0.07 else 0
@@ -397,7 +451,7 @@ def score_one(ticker, f, bench_ret):
         "Above 50 DMA": px > sma50, "Above 200 DMA": px > sma200,
         "20D breakout": bool(breakout), "MACD bullish": macd_bull,
         "ATR %": round(atr_pct*100, 2), "ATR": atr,
-        "SMA20": sma20, "SMA50": sma50, "SMA200": sma200
+        "SMA20": sma20, "SMA50": sma50, "SMA200": sma200, "10D low": low10
     }
 
 if "scan_results" not in st.session_state:
@@ -604,17 +658,16 @@ if res is not None:
         with main_tabs[1]:
             st.subheader("Top 20 opportunities")
             st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
-            top20_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
-                          "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
-                          "Trailing P/E", "Forward P/E", "Price / book", "ROE %",
-                          "Debt / equity", "Above 200 DMA"]
+            top20_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
+                          "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Opportunity score", "Score",
+                          "Price (₹)", "3M return %", "RSI", "Above 200 DMA"]
             st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
 
             st.subheader("Top 10 by market-cap segment")
             st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
-            recommendation_cols = ["Ticker", "Signal", "Trading score", "Opportunity score", "Score", "Fundamental score",
-                                   "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
-                                   "Forward P/E", "ROE %", "Debt / equity", "Above 200 DMA"]
+            recommendation_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
+                                   "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Trading score",
+                                   "Opportunity score", "Price (₹)", "3M return %", "RSI", "Above 200 DMA"]
             segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
             if use_custom:
                 segments = ["Custom list"]
@@ -627,7 +680,7 @@ if res is not None:
                     st.dataframe(segment_rows[recommendation_cols], use_container_width=True, hide_index=True)
             st.subheader("Trading watchlist")
             view = res[res["Score"] >= min_score].copy()
-            st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200"]), use_container_width=True, hide_index=True)
+            st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200", "10D low"], errors="ignore"), use_container_width=True, hide_index=True)
             st.download_button("Download scan CSV", res.to_csv(index=False), "ai_india_scan.csv", "text/csv")
 
 
@@ -636,27 +689,32 @@ if res is not None:
             choices = res["Ticker"].tolist()
             selected = st.selectbox("Choose a stock", choices)
             row = res[res["Ticker"] == selected].iloc[0]
-            entry = float(row["Price (₹)"])
-            atr = float(row["ATR"])
-            stop = entry - 2 * atr
-            risk_per_share = max(entry - stop, 0.01)
-            risk_rupees = capital * risk_pct / 100
-            qty = int(risk_rupees // risk_per_share)
-            qty = max(qty, 0)
-            exposure = qty * entry
-            target1 = entry + 2 * risk_per_share
-            target2 = entry + 3 * risk_per_share
+            strategy = row.get("Strategy", "No valid setup")
+            buy_low, buy_high = row.get("Buy zone low (₹)", np.nan), row.get("Buy zone high (₹)", np.nan)
+            stop = row.get("Stop-loss (₹)", np.nan)
+            target1, target2 = row.get("Sell / Target 1 (₹)", np.nan), row.get("Target 2 (₹)", np.nan)
+            st.markdown(f"**Strategy:** {strategy}  ·  **Instruction:** {row.get('Trade instruction', 'Wait')}")
             a,b,c,d = st.columns(4)
-            a.metric("Reference price", f"₹{entry:,.2f}")
-            b.metric("Illustrative stop", f"₹{stop:,.2f}")
-            c.metric("Target 1 (2R)", f"₹{target1:,.2f}")
-            d.metric("Target 2 (3R)", f"₹{target2:,.2f}")
-            st.write(f"**Position size:** {qty:,} shares | **Estimated exposure:** ₹{exposure:,.0f} | **Planned risk:** ₹{qty*risk_per_share:,.0f}")
+            a.metric("Buy zone", f"₹{buy_low:,.2f}–₹{buy_high:,.2f}" if pd.notna(buy_low) else "Wait")
+            b.metric("Stop-loss", f"₹{stop:,.2f}" if pd.notna(stop) else "—")
+            c.metric("Sell / Target 1", f"₹{target1:,.2f}" if pd.notna(target1) else "—")
+            d.metric("Target 2", f"₹{target2:,.2f}" if pd.notna(target2) else "—")
+            if pd.notna(buy_low) and pd.notna(stop):
+                planned_entry = (buy_low + buy_high) / 2
+                risk_per_share = planned_entry - stop
+                risk_rupees = capital * risk_pct / 100
+                qty = max(0, int(risk_rupees // risk_per_share)) if risk_per_share > 0 else 0
+                exposure = qty * planned_entry
+                st.write(f"**Position size:** {qty:,} shares | **Estimated exposure:** ₹{exposure:,.0f} | **Planned risk:** ₹{qty*risk_per_share:,.0f}")
+                if exposure > capital:
+                    st.warning("Position exceeds the entered capital. Reduce quantity; this calculator does not assume leverage.")
+            else:
+                st.info("No valid entry plan under the trend/RSI rules. Keep this stock on watch rather than forcing a trade.")
             if exposure > capital:
                 st.warning("Position exceeds the entered capital. Reduce quantity; this calculator does not assume leverage.")
             if row["Score"] < min_score or not row["Above 50 DMA"]:
                 st.warning("This is a calculation example, not a qualifying setup under your current score/trend filters.")
-            st.info("ATR stop/targets are mechanical reference levels only. Check chart structure, liquidity, corporate events, live price and gap risk before any decision.")
+            st.info("Levels are daily-chart strategy estimates using ATR and recent swing lows—not guaranteed fills or personalised advice. Recheck the live quote, support/resistance, liquidity, results/news and gap risk. A stop can execute below its level.")
 
             st.subheader("Price and moving averages")
             f = st.session_state.frames.get(selected)
