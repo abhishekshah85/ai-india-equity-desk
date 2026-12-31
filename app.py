@@ -7,8 +7,8 @@ from datetime import date
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
-st.title("📈 AI India Equity Desk — Version 1.1")
-st.caption("Nifty 100 + Nifty Midcap 150 | Automatic scan on opening and every 15 minutes | Manual Zerodha execution")
+st.title("📈 AI India Equity Desk — Version 2.1")
+st.caption("Nifty 100 + Midcap 101–250 + Nifty 251–500 | Three independent Top 10 lists | Automatic scan every 15 minutes")
 
 # Re-run the dashboard every 15 minutes so the cached price feed and scan are refreshed.
 auto_refresh_count = st_autorefresh(interval=15 * 60 * 1000, limit=None, key="equity_desk_auto_refresh")
@@ -24,7 +24,7 @@ with st.sidebar:
     capital = st.number_input("Trading capital (₹)", min_value=50000, max_value=10000000, value=750000, step=25000)
     risk_pct = st.slider("Planned risk per trade (%)", 0.10, 1.00, 0.50, 0.05)
     min_score = st.slider("Minimum trading score", 40, 95, 70, 5)
-    max_symbols = st.slider("Maximum symbols per scan", 20, 250, 250, 10)
+    max_symbols = st.slider("Maximum symbols per scan", 20, 500, 500, 10)
     period = st.selectbox("History", ["1y", "2y", "5y"], index=1)
     refresh = st.button("🔄 Run / refresh scan", use_container_width=True)
 
@@ -41,13 +41,14 @@ def load_official_universe():
     sources = {
         "Nifty 100": "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv",
         "Nifty Midcap 150": "https://www.niftyindices.com/IndexConstituent/ind_niftymidcap150list.csv",
+        "Nifty 500": "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv",
     }
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
         "Accept": "text/csv,text/plain,*/*",
         "Referer": "https://www.niftyindices.com/",
     }
-    combined = []
+    raw_lists = {}
     counts = {}
     for index_name, url in sources.items():
         response = requests.get(url, headers=headers, timeout=30)
@@ -56,32 +57,47 @@ def load_official_universe():
             raise ValueError(f"{index_name} source returned a web page instead of a CSV.")
         from io import StringIO
         data = pd.read_csv(StringIO(response.text))
-        symbol_col = next((c for c in data.columns if c.strip().lower() == "symbol"), None)
+        symbol_col = next((col for col in data.columns if col.strip().lower() == "symbol"), None)
         if symbol_col is None:
             raise ValueError(f"{index_name} CSV has no Symbol column.")
         values = data[symbol_col].dropna().astype(str).str.strip().str.upper()
         values = [v for v in values if v and v.replace(".", "").replace("-", "").isalnum()]
-        minimum = 80 if index_name == "Nifty 100" else 120
-        maximum = 180
+        minimum, maximum = (80, 180) if index_name == "Nifty 100" else ((120, 180) if index_name == "Nifty Midcap 150" else (450, 550))
         if not minimum <= len(values) <= maximum:
             raise ValueError(f"{index_name} returned an unexpected number of symbols ({len(values)}); refusing to load an incomplete list.")
-        counts[index_name] = len(values)
-        combined.extend(v + ".NS" for v in values)
-    return list(dict.fromkeys(combined)), counts
+        raw_lists[index_name] = list(dict.fromkeys(values))
+        counts[index_name] = len(raw_lists[index_name])
+    large = set(raw_lists["Nifty 100"])
+    mid = set(raw_lists["Nifty Midcap 150"])
+    nifty500 = set(raw_lists["Nifty 500"])
+    # The residual Nifty 500 constituents form the 251–500 bucket.
+    residual = nifty500 - large - mid
+    buckets = {
+        "Nifty 100": [s + ".NS" for s in raw_lists["Nifty 100"] if s in nifty500],
+        "Nifty Midcap 101–250": [s + ".NS" for s in raw_lists["Nifty Midcap 150"] if s in nifty500 and s not in large],
+        "Nifty 251–500": [s + ".NS" for s in raw_lists["Nifty 500"] if s in residual],
+    }
+    if not buckets["Nifty 100"] or not buckets["Nifty Midcap 101–250"] or len(buckets["Nifty 251–500"]) < 150:
+        raise ValueError("Index constituents did not produce three credible, non-empty ranking buckets.")
+    combined = list(dict.fromkeys(sum(buckets.values(), [])))
+    counts["Nifty 251–500"] = len(buckets["Nifty 251–500"])
+    return combined, counts, buckets
 
 if refresh:
     load_official_universe.clear()
 
 try:
-    official_symbols, index_counts = load_official_universe()
+    official_symbols, index_counts, official_buckets = load_official_universe()
     st.success(
         f"Loaded {index_counts['Nifty 100']} Nifty 100 + "
-        f"{index_counts['Nifty Midcap 150']} Nifty Midcap 150 constituents "
+        f"{index_counts['Nifty Midcap 150']} Nifty Midcap 150 constituents + "
+        f"{index_counts['Nifty 251–500']} residual Nifty 500 constituents "
         f"({len(official_symbols)} unique stocks)."
     )
-    st.caption("Source: NSE Indices constituent CSV files. Constituent list cache: 24 hours.")
+    st.caption("Source: official NSE Indices constituent CSV files. The 251–500 bucket is the Nifty 500 residual after excluding Nifty 100 and Midcap 150. Lists cached for 24 hours.")
 except Exception as e:
     official_symbols = []
+    official_buckets = {}
     st.error(f"Could not retrieve the official index lists: {e}")
     st.info("You can temporarily enter symbols manually below. The app will not silently substitute a demo list.")
 
@@ -97,6 +113,11 @@ else:
 
 symbols = list(dict.fromkeys(symbols))[:max_symbols]
 st.caption(f"{len(symbols)} symbols selected for this scan (maximum set in the sidebar).")
+if use_custom:
+    ticker_to_bucket = {ticker: "Custom list" for ticker in symbols}
+else:
+    ticker_to_bucket = {ticker: bucket for bucket, members in official_buckets.items() for ticker in members}
+
 
 @st.cache_data(ttl=900, show_spinner=False)
 def get_prices(tickers, hist_period):
@@ -178,7 +199,11 @@ def enrich_opportunities(scan):
         scan[field] = np.nan if field != "Sector" else "Not fetched"
     # Fundamentals are fetched for the strongest 40 technical candidates only,
     # then cached for 24 hours to limit requests and keep refreshes practical.
-    candidates = scan.nlargest(min(40, len(scan)), "Score")
+    if "Universe segment" in scan.columns:
+        candidate_parts = [part.nlargest(min(40, len(part)), "Score") for _, part in scan.groupby("Universe segment")]
+        candidates = pd.concat(candidate_parts).drop_duplicates(subset=["Ticker"]) if candidate_parts else scan.head(0)
+    else:
+        candidates = scan.nlargest(min(40, len(scan)), "Score")
     if not candidates.empty:
         from concurrent.futures import ThreadPoolExecutor, as_completed
         with st.spinner("Checking fundamental quality and valuation for the leading candidates..."):
@@ -334,6 +359,7 @@ if should_run_scan and symbols:
                         frames[t] = f
             res = pd.DataFrame(rows)
             if not res.empty:
+                res["Universe segment"] = res["Ticker"].map(ticker_to_bucket).fillna("Unclassified")
                 res = res.sort_values("Score", ascending=False).reset_index(drop=True)
                 res = enrich_opportunities(res)
             st.session_state.scan_results = res
@@ -363,12 +389,28 @@ if res is not None:
                       "Trailing P/E", "Forward P/E", "Price / book", "ROE %",
                       "Debt / equity", "Above 200 DMA"]
         st.dataframe(res.head(20)[top20_cols], use_container_width=True, hide_index=True)
-        st.subheader("3. Ranked trading watchlist")
+
+        st.subheader("3. Three independent Top 10 recommendations")
+        st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
+        recommendation_cols = ["Ticker", "Signal", "Opportunity score", "Score", "Fundamental score",
+                               "Fundamental coverage", "Price (₹)", "3M return %", "RSI",
+                               "Forward P/E", "ROE %", "Debt / equity", "Above 200 DMA"]
+        segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
+        if use_custom:
+            segments = ["Custom list"]
+        for segment in segments:
+            segment_rows = res[res["Universe segment"] == segment].sort_values("Opportunity score", ascending=False).head(10)
+            st.markdown(f"**{segment} — Top {len(segment_rows)}**")
+            if segment_rows.empty:
+                st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
+            else:
+                st.dataframe(segment_rows[recommendation_cols], use_container_width=True, hide_index=True)
+        st.subheader("4. Ranked trading watchlist")
         view = res[res["Score"] >= min_score].copy()
         st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200"]), use_container_width=True, hide_index=True)
         st.download_button("Download scan CSV", res.to_csv(index=False), "ai_india_scan.csv", "text/csv")
 
-        st.subheader("4. Trade plan calculator")
+        st.subheader("5. Trade plan calculator")
         choices = res["Ticker"].tolist()
         selected = st.selectbox("Choose a stock", choices)
         row = res[res["Ticker"] == selected].iloc[0]
@@ -394,7 +436,7 @@ if res is not None:
             st.warning("This is a calculation example, not a qualifying setup under your current score/trend filters.")
         st.info("ATR stop/targets are mechanical reference levels only. Check chart structure, liquidity, corporate events, live price and gap risk before any decision.")
 
-        st.subheader("5. Price chart")
+        st.subheader("6. Price chart")
         f = st.session_state.frames.get(selected)
         if f is not None:
             chart = f[["Close"]].copy()
@@ -404,7 +446,7 @@ if res is not None:
             st.line_chart(chart.tail(180), use_container_width=True)
 
 st.divider()
-st.subheader("6. Long-term fundamentals: upload verified data")
+st.subheader("7. Long-term fundamentals: upload verified data")
 st.markdown(
     "Version 1 deliberately keeps the fundamental score separate from price momentum. "
     "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
@@ -445,7 +487,7 @@ if fund_file is not None:
     except Exception as e:
         st.error(f"Could not score fundamentals: {e}")
 
-st.subheader("7. AI research hand-off")
+st.subheader("8. AI research hand-off")
 st.markdown(
     "For the top candidates, copy the ticker, scan row, latest results and company filings into ChatGPT. "
     "Ask it to verify earnings quality, valuation, catalysts and thesis-break conditions. "
@@ -461,4 +503,4 @@ st.code(
     language="text"
 )
 
-st.caption("Version 2 limitations: no broker login, no order placement, no real-time exchange feed, no automatic fundamental-data verification, and no guaranteed persistence of scan history. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+st.caption("Version 2.1 limitations: no broker login, no order placement, no real-time exchange feed, no automatic fundamental-data verification, and no guaranteed persistence of scan history. Use official NSE/BSE filings and live Zerodha quotes before trading.")
