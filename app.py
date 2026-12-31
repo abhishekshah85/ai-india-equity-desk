@@ -269,8 +269,30 @@ def enrich_opportunities(scan):
     fields = ["ROE %", "Revenue growth %", "Earnings growth %", "Debt / equity",
               "Trailing P/E", "Forward P/E", "Price / book", "Operating margin %",
               "Market cap", "Sector"]
-    for field in fields:
-        scan[field] = np.nan if field != "Sector" else "Not fetched"
+    numeric_fields = [field for field in fields if field != "Sector"]
+    for field in numeric_fields:
+        # Use object dtype while enriching: vendor feeds occasionally encode
+        # ratios as text (for example "1:2") rather than numeric values.
+        scan[field] = pd.Series([np.nan] * len(scan), index=scan.index, dtype="object")
+    scan["Sector"] = "Not fetched"
+
+    def clean_fundamental(field, value):
+        if field == "Sector" or value is None:
+            return value if value is not None else "Not fetched"
+        if isinstance(value, str):
+            value = value.strip().replace(",", "")
+            if ":" in value:
+                parts = value.split(":")
+                if len(parts) == 2:
+                    try:
+                        denominator = float(parts[1])
+                        return float(parts[0]) / denominator if denominator else np.nan
+                    except (TypeError, ValueError):
+                        return np.nan
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return np.nan
     # Fundamentals are fetched for the strongest 40 technical candidates only,
     # then cached for 24 hours to limit requests and keep refreshes practical.
     if "Universe segment" in scan.columns:
@@ -294,7 +316,7 @@ def enrich_opportunities(scan):
             snapshot = snapshots.get(row["Ticker"])
             if snapshot:
                 for field in fields:
-                    scan.at[idx, field] = snapshot.get(field, np.nan)
+                    scan.at[idx, field] = clean_fundamental(field, snapshot.get(field, np.nan))
     fundamentals, coverage = [], []
     for _, row in scan.iterrows():
         score, covered = score_fundamentals(row)
