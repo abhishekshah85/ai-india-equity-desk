@@ -495,6 +495,20 @@ elif res is None:
 else:
     health_cols[2].metric("Last successful scan", "No usable data")
 
+# Market indices remain visible even before the stock universe scan completes.
+st.subheader("Nifty & market indices")
+index_snapshot = get_live_index_snapshot()
+index_cols = st.columns(4)
+for index_col, (_, index_row) in zip(index_cols, index_snapshot.iterrows()):
+    if pd.notna(index_row["Price"]):
+        delta_text = f"{index_row['Change']:+,.2f} ({index_row['Change %']:+.2f}%)" if pd.notna(index_row["Change %"]) else None
+        index_col.metric(index_row["Index"], f"{index_row['Price']:,.2f}", delta=delta_text)
+        index_col.caption(f"{index_row['Quote type']} · {index_row['Timestamp']}")
+    else:
+        index_col.metric(index_row["Index"], "Unavailable")
+        index_col.caption("Quote could not be retrieved")
+st.caption("Source: Yahoo Finance. Intraday quotes may be delayed or unavailable; this is not an exchange-guaranteed live feed. Use your broker's live quote before trading.")
+
 # Main navigation keeps the phone interface focused and reduces long-page scrolling.
 main_tabs = st.tabs(["Overview", "Stock picks", "Trade setup", "Paper trading", "Fundamentals", "AI research", "Backtesting"])
 
@@ -505,18 +519,6 @@ if res is not None:
     else:
         with main_tabs[0]:
             st.caption(f"Last scan: {st.session_state.get('scan_time','')} | Price feed: Yahoo Finance daily candles; not live exchange data.")
-            st.subheader("Live index snapshot")
-            index_snapshot = get_live_index_snapshot()
-            index_cols = st.columns(4)
-            for index_col, (_, index_row) in zip(index_cols, index_snapshot.iterrows()):
-                if pd.notna(index_row["Price"]):
-                    delta_text = f"{index_row['Change']:+,.2f} ({index_row['Change %']:+.2f}%)" if pd.notna(index_row["Change %"]) else None
-                    index_col.metric(index_row["Index"], f"{index_row['Price']:,.2f}", delta=delta_text)
-                    index_col.caption(f"{index_row['Quote type']} · {index_row['Timestamp']}")
-                else:
-                    index_col.metric(index_row["Index"], "Unavailable")
-                    index_col.caption("Quote could not be retrieved")
-            st.caption("Source: Yahoo Finance. Intraday quotes may be delayed or unavailable; this is not an exchange-guaranteed live feed. Use your broker's live quote before trading.")
             st.subheader("Market pulse")
             pulse_cols = st.columns(4)
             pulse_cols[0].metric("Market trend", st.session_state.get("market_regime", "Unavailable"))
