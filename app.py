@@ -707,13 +707,55 @@ with main_tabs[3]:
         st.dataframe(pd.DataFrame(paper_open_rows), use_container_width=True, hide_index=True)
     else:
         st.info("No open paper positions.")
-    st.markdown("**Paper trade history**")
-    if st.session_state.paper_trades:
-        history_df = pd.DataFrame(st.session_state.paper_trades)
-        st.dataframe(history_df, use_container_width=True, hide_index=True)
-        st.download_button("Download paper trade history", history_df.to_csv(index=False), "paper_trade_history.csv", "text/csv")
-    else:
-        st.info("No paper trades placed yet.")
+    with st.expander("📜 View paper trading history", expanded=False):
+        if st.session_state.paper_trades:
+            history_df = pd.DataFrame(st.session_state.paper_trades)
+            history_df["Time"] = pd.to_datetime(history_df["Time"], errors="coerce")
+            history_df = history_df.sort_values("Time", ascending=False)
+
+            filter_cols = st.columns(3)
+            history_tickers = ["All stocks"] + sorted(history_df["Ticker"].dropna().unique().tolist())
+            selected_history_ticker = filter_cols[0].selectbox("Filter by stock", history_tickers, key="paper_history_ticker")
+            history_sides = ["All transactions", "BUY", "SELL"]
+            selected_history_side = filter_cols[1].selectbox("Transaction type", history_sides, key="paper_history_side")
+            history_dates = history_df["Time"].dropna()
+            if not history_dates.empty:
+                min_history_date = history_dates.min().date()
+                max_history_date = history_dates.max().date()
+                selected_history_dates = filter_cols[2].date_input(
+                    "Date range", value=(min_history_date, max_history_date),
+                    min_value=min_history_date, max_value=max_history_date,
+                    key="paper_history_dates"
+                )
+            else:
+                selected_history_dates = ()
+
+            filtered_history = history_df.copy()
+            if selected_history_ticker != "All stocks":
+                filtered_history = filtered_history[filtered_history["Ticker"] == selected_history_ticker]
+            if selected_history_side != "All transactions":
+                filtered_history = filtered_history[filtered_history["Side"] == selected_history_side]
+            if isinstance(selected_history_dates, (tuple, list)) and len(selected_history_dates) == 2:
+                start_date, end_date = selected_history_dates
+                filtered_history = filtered_history[
+                    filtered_history["Time"].dt.date.between(start_date, end_date)
+                ]
+
+            display_history = filtered_history.copy()
+            if not display_history.empty:
+                display_history["Time"] = display_history["Time"].dt.strftime("%d %b %Y, %I:%M:%S %p")
+                st.caption(f"Showing {len(display_history)} of {len(history_df)} transactions. Times are India Standard Time (IST).")
+                st.dataframe(display_history, use_container_width=True, hide_index=True)
+            else:
+                st.info("No transactions match the selected filters.")
+            st.download_button(
+                "Download filtered history CSV",
+                filtered_history.to_csv(index=False),
+                "paper_trade_history.csv",
+                "text/csv"
+            )
+        else:
+            st.info("No paper trades placed yet. Your BUY and SELL transactions will appear here.")
 
 
 
