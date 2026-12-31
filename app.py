@@ -7,12 +7,94 @@ from datetime import date
 import re
 import requests
 from research_engine import trading_score, backtest_daily_bars, investment_score
+from supabase import create_client
 
 BUILD_ID = "2027-01-01-mobile-investing-v9"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
 st.title("📈 AI India Equity Desk — Version 2.2")
+
+# Supabase-backed paper account authentication. Credentials belong in Streamlit Secrets,
+# never in source code or GitHub.
+def connect_paper_database():
+    cfg = st.secrets.get("supabase", {})
+    url = cfg.get("url")
+    key = cfg.get("anon_key")
+    if not url or not key:
+        st.error("Paper-trading database is not configured yet.")
+        st.markdown("""
+        **One-time setup (free Supabase project):**
+        1. Create a project at [Supabase](https://supabase.com/dashboard).
+        2. In SQL Editor, run the schema from `supabase_schema.sql` in this GitHub repository.
+        3. In Project Settings → API, copy the Project URL and anon/public key.
+        4. In Streamlit Community Cloud → this app → Settings → Secrets, add:
+        ```toml
+        [supabase]
+        url = "https://YOUR-PROJECT.supabase.co"
+        anon_key = "YOUR-SUPABASE-ANON-KEY"
+        ```
+        5. Save secrets and reload this app. Create your private paper-trading login below.
+        
+        Do not paste your Supabase keys or password into this chat or commit them to GitHub.
+        """)
+        st.stop()
+    return create_client(url, key)
+
+
+supabase = connect_paper_database()
+if st.session_state.get("sb_access_token") and st.session_state.get("sb_refresh_token"):
+    try:
+        supabase.auth.set_session(st.session_state["sb_access_token"], st.session_state["sb_refresh_token"])
+        current_user = supabase.auth.get_user().user
+    except Exception:
+        current_user = None
+else:
+    current_user = None
+
+if current_user is None:
+    st.subheader("Private paper-trading account")
+    st.caption("Sign in to access your saved virtual cash, positions and trade history. Your account is isolated by Supabase row-level security.")
+    with st.form("paper_auth_form"):
+        auth_email = st.text_input("Email address")
+        auth_password = st.text_input("Password", type="password")
+        auth_mode = st.radio("Account action", ["Sign in", "Create account"], horizontal=True)
+        auth_submit = st.form_submit_button("Continue", type="primary")
+    if auth_submit:
+        try:
+            auth_result = (supabase.auth.sign_in_with_password({"email": auth_email, "password": auth_password})
+                           if auth_mode == "Sign in"
+                           else supabase.auth.sign_up({"email": auth_email, "password": auth_password}))
+            session = getattr(auth_result, "session", None)
+            if session:
+                st.session_state["sb_access_token"] = session.access_token
+                st.session_state["sb_refresh_token"] = session.refresh_token
+                st.session_state["sb_user_id"] = auth_result.user.id
+                st.success("Account authenticated.")
+                st.rerun()
+            elif auth_mode == "Create account":
+                st.success("Account created. Check your email to confirm it, then sign in.")
+            else:
+                st.error("Sign-in did not return a session. Check your credentials and email confirmation.")
+        except Exception as auth_error:
+            st.error(f"Authentication failed: {auth_error}")
+    st.stop()
+
+paper_user_id = current_user.id
+st.sidebar.caption("Paper account: " + (current_user.email or "Signed in"))
+if st.sidebar.button("Sign out of paper account"):
+    supabase.auth.sign_out()
+    for k in ("sb_access_token", "sb_refresh_token", "sb_user_id"):
+        st.session_state.pop(k, None)
+    st.rerun()
+
+# Ensure the account row exists, then load its durable ledger from Supabase.
+supabase.table("paper_accounts").upsert({
+    "user_id": paper_user_id, "initial_capital": 1000000, "cash": 1000000, "realised_pnl": 0
+}, on_conflict="user_id", ignore_duplicates=True).execute()
+paper_account = supabase.table("paper_accounts").select("*").eq("user_id", paper_user_id).single().execute().data
+paper_ledger = supabase.table("paper_trades").select("*").eq("user_id", paper_user_id).order("id").execute().data or []
+
 
 st.caption("Nifty 100 + Midcap 101–250 + Nifty 251–500 | Three independent Top 10 lists | Automatic scan every 15 minutes")
 
@@ -862,26 +944,26 @@ else:
 with main_tabs[3]:
     st.divider()
     st.subheader("Paper trading")
-    st.caption("Virtual trading only. Orders use the latest price available in the scan; this is not an exchange execution simulator. Paper account data currently lasts for this Streamlit session and will reset if the app session/server restarts.")
+    st.caption("Virtual trading only. Paper account, cash balance and order ledger are saved in your private Supabase account and persist across app/server restarts.")
 
-    if "paper_initial_capital" not in st.session_state:
-        st.session_state.paper_initial_capital = 1000000.0
-    if "paper_cash" not in st.session_state:
-        st.session_state.paper_cash = float(st.session_state.paper_initial_capital)
-    if "paper_trades" not in st.session_state:
-        st.session_state.paper_trades = []
-    if "paper_realised_pnl" not in st.session_state:
-        st.session_state.paper_realised_pnl = 0.0
+    st.session_state.paper_initial_capital = float(paper_account["initial_capital"])
+    st.session_state.paper_cash = float(paper_account["cash"])
+    st.session_state.paper_realised_pnl = float(paper_account["realised_pnl"])
+    st.session_state.paper_trades = [{
+        "Time": trade["executed_at"], "Ticker": trade["ticker"], "Side": trade["side"],
+        "Quantity": int(trade["quantity"]), "Price": float(trade["price"]),
+        "Fees": float(trade["fees"]), "Average cost": float(trade["average_cost"])
+    } for trade in paper_ledger]
 
     with st.expander("Paper account settings", expanded=False):
         new_capital = st.number_input("Starting virtual capital (₹)", min_value=10000, max_value=100000000,
                                       value=int(st.session_state.paper_initial_capital), step=50000, key="paper_capital_input")
         if st.button("Apply new capital / reset paper account"):
-            st.session_state.paper_initial_capital = float(new_capital)
-            st.session_state.paper_cash = float(new_capital)
-            st.session_state.paper_trades = []
-            st.session_state.paper_realised_pnl = 0.0
-            st.success("Paper account reset with the selected virtual capital.")
+            supabase.table("paper_trades").delete().eq("user_id", paper_user_id).execute()
+            supabase.table("paper_accounts").update({
+                "initial_capital": float(new_capital), "cash": float(new_capital), "realised_pnl": 0.0
+            }).eq("user_id", paper_user_id).execute()
+            st.success("Saved paper account reset with the selected virtual capital.")
             st.rerun()
 
     paper_prices = {}
@@ -943,11 +1025,12 @@ with main_tabs[3]:
                 if total_cost > st.session_state.paper_cash:
                     st.error("Insufficient virtual cash for this order.")
                 else:
-                    st.session_state.paper_cash -= total_cost
-                    st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                        "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": order_price,
-                        "Fees": fees, "Average cost": 0.0})
-                    st.success(f"Paper BUY placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}.")
+                    supabase.table("paper_trades").insert({
+                        "user_id": paper_user_id, "ticker": paper_ticker, "side": "BUY",
+                        "quantity": int(paper_qty), "price": order_price, "fees": fees, "average_cost": 0.0
+                    }).execute()
+                    supabase.table("paper_accounts").update({"cash": st.session_state.paper_cash - total_cost}).eq("user_id", paper_user_id).execute()
+                    st.success(f"Paper BUY saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}.")
                     st.rerun()
             else:
                 held = paper_positions.get(paper_ticker, {}).get("qty", 0)
@@ -957,12 +1040,15 @@ with main_tabs[3]:
                     avg_cost = paper_positions[paper_ticker]["cost"] / held
                     proceeds = trade_value - fees
                     realised = proceeds - avg_cost * int(paper_qty)
-                    st.session_state.paper_cash += proceeds
-                    st.session_state.paper_realised_pnl += realised
-                    st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                        "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": order_price,
-                        "Fees": fees, "Average cost": avg_cost})
-                    st.success(f"Paper SELL placed: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
+                    supabase.table("paper_trades").insert({
+                        "user_id": paper_user_id, "ticker": paper_ticker, "side": "SELL",
+                        "quantity": int(paper_qty), "price": order_price, "fees": fees, "average_cost": avg_cost
+                    }).execute()
+                    supabase.table("paper_accounts").update({
+                        "cash": st.session_state.paper_cash + proceeds,
+                        "realised_pnl": st.session_state.paper_realised_pnl + realised
+                    }).eq("user_id", paper_user_id).execute()
+                    st.success(f"Paper SELL saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
                     st.rerun()
     else:
         st.info("Run a stock scan first to load reference prices for paper orders.")
