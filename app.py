@@ -58,6 +58,7 @@ if supabase is not None:
     if current_user is None:
         st.subheader("Private paper-trading account")
         st.caption("Sign in to access your saved virtual cash, positions and trade history. Your account is isolated by Supabase row-level security.")
+        app_redirect_url = "https://ai-india-equity-desk-ugwkwumgyq8lvryqrhwjid.streamlit.app/"
         with st.form("paper_auth_form"):
             auth_email = st.text_input("Email address")
             auth_password = st.text_input("Password", type="password")
@@ -67,7 +68,11 @@ if supabase is not None:
             try:
                 auth_result = (supabase.auth.sign_in_with_password({"email": auth_email, "password": auth_password})
                                if auth_mode == "Sign in"
-                               else supabase.auth.sign_up({"email": auth_email, "password": auth_password}))
+                               else supabase.auth.sign_up({
+                                   "email": auth_email,
+                                   "password": auth_password,
+                                   "options": {"email_redirect_to": app_redirect_url},
+                               }))
                 session = getattr(auth_result, "session", None)
                 if session:
                     st.session_state["sb_access_token"] = session.access_token
@@ -81,6 +86,24 @@ if supabase is not None:
                     st.error("Sign-in did not return a session. Check your credentials and email confirmation.")
             except Exception as auth_error:
                 st.error(f"Authentication failed: {auth_error}")
+
+        st.markdown("**Didn't receive a working confirmation link?**")
+        with st.form("paper_resend_confirmation_form"):
+            resend_email = st.text_input("Email address for confirmation", key="paper_resend_email")
+            resend_submit = st.form_submit_button("Resend confirmation email")
+        if resend_submit:
+            if not resend_email or "@" not in resend_email:
+                st.error("Enter the same email address you used to create your account.")
+            else:
+                try:
+                    supabase.auth.resend({
+                        "type": "signup",
+                        "email": resend_email.strip(),
+                        "options": {"email_redirect_to": app_redirect_url},
+                    })
+                    st.success("A fresh confirmation email has been requested. Check your inbox and spam folder.")
+                except Exception as resend_error:
+                    st.error(f"Could not resend yet: {resend_error}. If you just requested an email, wait 60 seconds and try once more.")
         st.stop()
 
     paper_user_id = current_user.id
