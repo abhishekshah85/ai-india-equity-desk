@@ -216,7 +216,7 @@ def get_fundamental_snapshot(ticker):
             "ROE %": num("returnOnEquity") * 100,
             "Revenue growth %": num("revenueGrowth") * 100,
             "Earnings growth %": num("earningsGrowth") * 100,
-            "Debt / equity": num("debtToEquity") / 100 if num("debtToEquity") > 10 else num("debtToEquity"),
+            "Debt / equity": num("debtToEquity") / 100,
             "Trailing P/E": num("trailingPE"),
             "Forward P/E": num("forwardPE"),
             "Price / book": num("priceToBook"),
@@ -768,7 +768,8 @@ if res is not None:
             b.metric("Stop-loss", f"₹{stop:,.2f}" if pd.notna(stop) else "—")
             c.metric("Sell / Target 1", f"₹{target1:,.2f}" if pd.notna(target1) else "—")
             d.metric("Target 2", f"₹{target2:,.2f}" if pd.notna(target2) else "—")
-            if pd.notna(buy_low) and pd.notna(stop):
+            exposure = 0.0
+            if pd.notna(buy_low) and pd.notna(buy_high) and pd.notna(stop):
                 planned_entry = (buy_low + buy_high) / 2
                 risk_per_share = planned_entry - stop
                 risk_rupees = capital * risk_pct / 100
@@ -779,8 +780,6 @@ if res is not None:
                     st.warning("Position exceeds the entered capital. Reduce quantity; this calculator does not assume leverage.")
             else:
                 st.info("No valid entry plan under the trend/RSI rules. Keep this stock on watch rather than forcing a trade.")
-            if exposure > capital:
-                st.warning("Position exceeds the entered capital. Reduce quantity; this calculator does not assume leverage.")
             if row["Score"] < min_score or not row["Above 50 DMA"]:
                 st.warning("This is a calculation example, not a qualifying setup under your current score/trend filters.")
             st.info("Levels are daily-chart strategy estimates using ATR and recent swing lows—not guaranteed fills or personalised advice. Recheck the live quote, support/resistance, liquidity, results/news and gap risk. A stop can execute below its level.")
