@@ -4,11 +4,22 @@ import numpy as np
 import yfinance as yf
 from streamlit_autorefresh import st_autorefresh
 from datetime import date
+import re
+import requests
+
+BUILD_ID = "2026-12-31-health-clock-v1"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
-st.title("📈 AI India Equity Desk — Version 2.1")
+st.title("📈 AI India Equity Desk — Version 2.2")
+
 st.caption("Nifty 100 + Midcap 101–250 + Nifty 251–500 | Three independent Top 10 lists | Automatic scan every 15 minutes")
+
+# Refresh the displayed India clock every minute without triggering a stock scan.
+clock_refresh_count = st_autorefresh(interval=60 * 1000, limit=None, key="equity_desk_clock_refresh")
+clock_col1, clock_col2 = st.columns(2)
+clock_col1.metric("Current time (IST)", pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y · %I:%M:%S %p"))
+clock_col2.metric("Dashboard build", BUILD_ID)
 
 # Re-run the dashboard every 15 minutes so the cached price feed and scan are refreshed.
 auto_refresh_count = st_autorefresh(interval=15 * 60 * 1000, limit=None, key="equity_desk_auto_refresh")
@@ -34,7 +45,17 @@ st.markdown(
     "No universe CSV upload is needed. Constituents are cached for 24 hours; use the refresh button to fetch them again."
 )
 
-import requests
+@st.cache_data(ttl=300, show_spinner=False)
+def get_latest_github_build_id():
+    """Read the public main-branch build marker to detect stale Streamlit deployments."""
+    try:
+        url = "https://raw.githubusercontent.com/abhishekshah85/ai-india-equity-desk/main/app.py"
+        response = requests.get(url, timeout=10, headers={"Cache-Control": "no-cache"})
+        response.raise_for_status()
+        match = re.search(r'^BUILD_ID\\s*=\\s*["\']([^"\']+)["\']', response.text, re.MULTILINE)
+        return match.group(1) if match else None
+    except Exception:
+        return None
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def load_official_universe():
@@ -373,6 +394,36 @@ else:
         st.warning("No stock symbols are available. Check the official index download or enter a custom list.")
 
 res = st.session_state.scan_results
+
+st.subheader("Dashboard health")
+health_cols = st.columns(3)
+health_cols[0].metric("Running build", BUILD_ID)
+latest_build_id = get_latest_github_build_id()
+if latest_build_id == BUILD_ID:
+    health_cols[1].metric("GitHub deployment check", "In sync")
+    health_cols[1].caption("Running build marker matches GitHub main.")
+elif latest_build_id:
+    health_cols[1].metric("GitHub deployment check", "Update pending")
+    health_cols[1].caption(f"GitHub main: {latest_build_id}")
+else:
+    health_cols[1].metric("GitHub deployment check", "Unavailable")
+    health_cols[1].caption("Could not check GitHub; deployment status is unconfirmed.")
+
+if res is not None and not res.empty:
+    scan_time_text = st.session_state.get("scan_time", "Unavailable")
+    health_cols[2].metric("Last successful scan", scan_time_text)
+    frame_map = st.session_state.get("frames", {})
+    latest_dates = [pd.Timestamp(frame.index.max()) for frame in frame_map.values() if frame is not None and not frame.empty]
+    if latest_dates:
+        latest_candle = max(latest_dates)
+        st.caption(f"Latest price candle in scan: {latest_candle.strftime('%d %b %Y')} | Source: Yahoo Finance daily candles (not live exchange data).")
+    else:
+        st.caption("Price-candle date unavailable.")
+elif res is None:
+    health_cols[2].metric("Last successful scan", "Not run yet")
+else:
+    health_cols[2].metric("Last successful scan", "No usable data")
+
 if res is not None:
     if res.empty:
         st.error("No usable price history returned. Check tickers or retry later.")
@@ -638,4 +689,4 @@ st.code(
     language="text"
 )
 
-st.caption("Version 2.1 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+st.caption("Version 2.2 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
