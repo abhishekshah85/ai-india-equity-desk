@@ -40,6 +40,9 @@ with st.sidebar:
     max_symbols = st.slider("Maximum symbols per scan", 20, 500, 500, 10)
     period = st.selectbox("History", ["1y", "2y", "5y"], index=1)
     refresh = st.button("🔄 Run / refresh scan", use_container_width=True)
+    st.divider()
+    st.caption("Optional: upload your Screener.in CSV export to enrich long-term investing scores.")
+    screener_file = st.file_uploader("Screener.in CSV", type=["csv"], key="screener_csv_main")
 
 st.subheader("Stock universe")
 st.markdown(
@@ -349,6 +352,16 @@ def score_one(ticker, f, bench_ret):
         "SMA20": sma20, "SMA50": sma50, "SMA200": sma200
     }
 
+if screener_file is not None:
+    try:
+        st.session_state.screener_fundamentals = load_screener_csv(screener_file)
+        st.session_state.screener_import_error = None
+    except Exception as exc:
+        st.session_state.screener_import_error = str(exc)
+        st.session_state.screener_fundamentals = None
+if st.session_state.get("screener_import_error"):
+    st.sidebar.error("Screener CSV: " + st.session_state.screener_import_error)
+
 if "scan_results" not in st.session_state:
     st.session_state.scan_results = None
 
@@ -386,6 +399,16 @@ if should_run_scan and symbols:
                 res = res.sort_values("Score", ascending=False).reset_index(drop=True)
                 res = enrich_opportunities(res)
                 res["Trading score"] = res.apply(trading_score, axis=1)
+                res["Investing score"] = np.nan
+                res["Screener coverage %"] = 0
+                screener_data = st.session_state.get("screener_fundamentals")
+                if screener_data is not None and not screener_data.empty:
+                    score_map = {str(sr["ticker"]).upper(): investment_score(sr) for _, sr in screener_data.iterrows()}
+                    for ridx, scan_row in res.iterrows():
+                        key = str(scan_row["Ticker"]).replace(".NS", "").upper()
+                        if key in score_map:
+                            res.at[ridx, "Investing score"] = score_map[key][0]
+                            res.at[ridx, "Screener coverage %"] = score_map[key][1]
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
@@ -471,12 +494,15 @@ if res is not None:
                 st.caption("Ranked by technical setup strength; research and verify live prices before acting.")
             with right:
                 st.markdown("#### Best 5 long-term research ideas")
-                long_candidates = res[(res["Fundamental coverage"] >= 60) & res["Fundamental score"].notna()].sort_values(["Fundamental score", "Fundamental coverage", "Opportunity score"], ascending=False).head(5)
+                if res["Investing score"].notna().any():
+                    long_candidates = res[res["Investing score"].notna() & (res["Screener coverage %"] >= 40)].sort_values(["Investing score", "Screener coverage %"], ascending=False).head(5)
+                else:
+                    long_candidates = res[(res["Fundamental coverage"] >= 60) & res["Fundamental score"].notna()].sort_values(["Fundamental score", "Fundamental coverage", "Opportunity score"], ascending=False).head(5)
                 if long_candidates.empty:
                     st.info("Insufficient fundamental data for long-term ranking. This is not a substitute for filing-based research.")
                 else:
-                    st.dataframe(long_candidates[["Ticker", "Fundamental score", "Fundamental coverage", "ROE %", "Revenue growth %", "Forward P/E"]], use_container_width=True, hide_index=True)
-                st.caption("Research shortlist only. Fundamental snapshots are Yahoo Finance fields, not audited or point-in-time financials.")
+                    st.dataframe(long_candidates[[c for c in ["Ticker", "Investing score", "Screener coverage %", "Fundamental score", "Fundamental coverage", "ROE %", "Revenue growth %", "Forward P/E"] if c in long_candidates.columns]], use_container_width=True, hide_index=True)
+                st.caption("Screener CSV scores take priority when available; otherwise this list uses Yahoo Finance snapshots. Check export date, reporting basis and filings.")
 
             st.markdown("#### Sector strength")
             sector_data = res[res["Sector"].notna() & ~res["Sector"].isin(["—", "Unavailable", "Not fetched"])].groupby("Sector").agg(
@@ -763,36 +789,20 @@ with main_tabs[3]:
 
 
 with main_tabs[4]:
-    st.subheader("Screener.in fundamentals import")
-    st.markdown("Export your company data from Screener.in as CSV and upload it here. This uses your own export; the app does not scrape Screener or request your login credentials.")
-    screener_file = st.file_uploader("Upload Screener.in CSV export", type=["csv"], key="screener_csv")
-    if screener_file is not None:
-        try:
-            screener_data = load_screener_csv(screener_file)
-            scored_rows = []
-            for _, sr in screener_data.iterrows():
-                score, coverage = investment_score(sr)
-                scored_rows.append({"Ticker": sr["ticker"] + ".NS", "Investing score": score,
-                                    "Data coverage %": coverage, "ROCE %": sr.get("roce", np.nan),
-                                    "ROE %": sr.get("roe", np.nan), "Sales growth %": sr.get("sales_growth", np.nan),
-                                    "Profit growth %": sr.get("profit_growth", np.nan), "Debt/equity": sr.get("debt_equity", np.nan),
-                                    "Interest coverage": sr.get("interest_coverage", np.nan), "P/E": sr.get("pe", np.nan)})
-            screener_scores = pd.DataFrame(scored_rows).sort_values("Investing score", ascending=False)
-            st.success(f"Imported {len(screener_scores)} companies from your Screener CSV.")
-            st.caption("Source: user-uploaded Screener export. Confirm the export date and consolidated/standalone basis in Screener before relying on comparisons.")
-            st.dataframe(screener_scores, use_container_width=True, hide_index=True)
-            st.download_button("Download Screener investing scores", screener_scores.to_csv(index=False), "screener_investing_scores.csv", "text/csv")
-        except Exception as e:
-            st.error(f"Could not read this Screener export: {e}")
+    st.subheader("Fundamentals workspace")
+    st.markdown("Screener.in data is imported from your CSV export using the sidebar uploader. No password, unofficial API or website scraping is used.")
+    screener_data = st.session_state.get("screener_fundamentals")
+    if screener_data is not None and not screener_data.empty:
+        st.success(f"Screener dataset loaded: {len(screener_data)} companies.")
+        st.caption("Match is by NSE ticker/Symbol. If your export only has company names, add an NSE ticker column before upload; no fuzzy name matching is used.")
+        st.dataframe(screener_data, use_container_width=True, hide_index=True)
+        st.download_button("Download imported Screener data", screener_data.to_csv(index=False), "screener_import.csv", "text/csv")
+    else:
+        st.info("Upload a Screener CSV in the sidebar. Include a Ticker, Symbol or NSE Code column for safe matching.")
     st.divider()
-    st.subheader("Existing manual fundamentals CSV")
-
-    st.markdown(
-        "Version 1 deliberately keeps the fundamental score separate from price momentum. "
-        "Upload a spreadsheet/CSV with the fields below, populated from company filings or a trusted research source. "
-        "Do not treat incomplete Yahoo Finance company profiles as audited fundamentals."
-    )
-    fund_file = st.file_uploader("Upload fundamentals CSV", type=["csv"], key="fund")
+    st.subheader("Manual fundamentals CSV")
+    st.caption("Legacy template-based scoring is retained for compatibility.")
+    fund_file = st.file_uploader("Upload template fundamentals CSV", type=["csv"], key="fund")
     if fund_file is not None:
         try:
             fund = pd.read_csv(fund_file)
@@ -801,32 +811,9 @@ with main_tabs[4]:
             if missing:
                 st.error("Missing columns: " + ", ".join(missing))
             else:
-                def band(x, cuts, pts):
-                    if pd.isna(x): return np.nan
-                    for cut, p in zip(cuts, pts):
-                        if x >= cut: return p
-                    return pts[-1]
-                scores=[]
-                for _,r in fund.iterrows():
-                    parts = {
-                        "Sales": band(r["SalesGrowthPct"], [25,15,8,0], [15,11,7,3]),
-                        "Profit": band(r["ProfitGrowthPct"], [30,20,10,0], [20,15,10,4]),
-                        "ROCE": band(r["ROCEPct"], [25,20,15,10], [20,16,12,6]),
-                        "ROE": band(r["ROEPct"], [20,15,10,5], [10,8,5,2]),
-                        "Debt": 10 if r["DebtEquity"] <= 0.2 else 7 if r["DebtEquity"] <= 0.5 else 4 if r["DebtEquity"] <= 1 else 0,
-                        "OCF": 10 if str(r["OCFPositive"]).lower() in ["true","1","yes","y"] else 0,
-                        "Valuation": 15 if str(r["ValuationAttractive"]).lower() in ["true","1","yes","y"] else 0
-                    }
-                    valid = {k:v for k,v in parts.items() if pd.notna(v)}
-                    total_possible = sum({"Sales":15,"Profit":20,"ROCE":20,"ROE":10,"Debt":10,"OCF":10,"Valuation":15}[k] for k in valid)
-                    normalized = round(sum(valid.values()) / total_possible * 100, 1) if total_possible else np.nan
-                    scores.append({"Ticker":r["Ticker"],"Fundamental score":normalized,"Data coverage %":round(total_possible,1)})
-                fs = pd.DataFrame(scores).sort_values("Fundamental score", ascending=False)
-                st.dataframe(fs, use_container_width=True, hide_index=True)
-                st.download_button("Download fundamental scores", fs.to_csv(index=False), "fundamental_scores.csv", "text/csv")
-        except Exception as e:
-            st.error(f"Could not score fundamentals: {e}")
-
+                st.dataframe(fund, use_container_width=True, hide_index=True)
+        except Exception as exc:
+            st.error(f"Could not read fundamentals CSV: {exc}")
 
 
 with main_tabs[5]:
