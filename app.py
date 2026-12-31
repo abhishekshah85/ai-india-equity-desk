@@ -2,12 +2,16 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import yfinance as yf
+from streamlit_autorefresh import st_autorefresh
 from datetime import date
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
-st.title("📈 AI India Equity Desk — Version 1")
-st.caption("Nifty 100 + Nifty Midcap 150 | Research and decision support | Manual Zerodha execution")
+st.title("📈 AI India Equity Desk — Version 1.1")
+st.caption("Nifty 100 + Nifty Midcap 150 | Automatic scan on opening and every 15 minutes | Manual Zerodha execution")
+
+# Re-run the dashboard every 15 minutes so the cached price feed and scan are refreshed.
+auto_refresh_count = st_autorefresh(interval=15 * 60 * 1000, limit=None, key="equity_desk_auto_refresh")
 
 st.warning(
     "Research tool only. Yahoo Finance/yfinance data may be delayed, incomplete or revised. "
@@ -183,10 +187,16 @@ def score_one(ticker, f, bench_ret):
 
 if "scan_results" not in st.session_state:
     st.session_state.scan_results = None
+
 if refresh:
     st.session_state.scan_results = None
 
-if st.button("Run scan", type="primary", use_container_width=True) or (st.session_state.scan_results is None and st.button("Load initial scan")):
+manual_scan = st.button("Run scan now", type="primary", use_container_width=True)
+last_auto_count = st.session_state.get("last_auto_refresh_count", auto_refresh_count)
+auto_interval_elapsed = auto_refresh_count > last_auto_count
+should_run_scan = manual_scan or refresh or st.session_state.scan_results is None or auto_interval_elapsed
+
+if should_run_scan and symbols:
     with st.spinner("Downloading daily history and calculating indicators. A 250-stock scan may take a few minutes..."):
         try:
             tickers = symbols + ["^CRSLDX"]
@@ -212,8 +222,12 @@ if st.button("Run scan", type="primary", use_container_width=True) or (st.sessio
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
+            st.session_state.last_auto_refresh_count = auto_refresh_count
         except Exception as e:
             st.error(f"Scan failed: {e}. Try fewer symbols or retry later.")
+else:
+    if not symbols:
+        st.warning("No stock symbols are available. Check the official index download or enter a custom list.")
 
 res = st.session_state.scan_results
 if res is not None:
