@@ -9,13 +9,13 @@ def _norm_col(value):
 
 
 ALIASES = {
-    "ticker": ["ticker", "symbol", "nsecode", "bsecode", "company"],
+    "ticker": ["ticker", "symbol", "nsecode", "nsecode", "company"],
     "roce": ["roce", "rocepct", "returnoncapitalemployed"],
     "roe": ["roe", "roepct", "returnonequity"],
-    "sales_growth": ["salesgrowth", "salesgrowthpct", "revenuegrowth", "revenuegrowthpct"],
-    "profit_growth": ["profitgrowth", "profitgrowthpct", "netprofitgrowth", "netprofitgrowthpct"],
+    "sales_growth": ["salesgrowth", "salesgrowthpct", "revenuegrowth", "revenuegrowthpct", "salesgrowthpercent"],
+    "profit_growth": ["profitgrowth", "profitgrowthpct", "netprofitgrowth", "netprofitgrowthpct", "profitgrowthpercent"],
     "opm": ["opm", "operatingprofitmargin", "operatingmargin"],
-    "debt_equity": ["debtequity", "debttoequity"],
+    "debt_equity": ["debtequity", "debttoequity", "debttoequityratio"],
     "interest_coverage": ["interestcoverage", "interestcover"],
     "ocf": ["cashfromoperatingactivity", "operatingcashflow", "ocf"],
     "fcf": ["freecashflow", "fcf"],
