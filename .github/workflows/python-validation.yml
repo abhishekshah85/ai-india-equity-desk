@@ -1,0 +1,31 @@
+name: Python validation
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  compile-and-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip pandas numpy
+      - run: python -m py_compile app.py research_engine.py
+      - name: Smoke-test research engine
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          from research_engine import load_screener_csv, investment_score, trading_score, backtest_daily_bars
+          import io
+          sample = b"Ticker,ROCE,ROE,Sales growth,Profit growth,Debt to equity,Interest Coverage,Stock P/E\nRELIANCE,18,15,12,20,0.4,6,22\n"
+          df = load_screener_csv(io.BytesIO(sample))
+          score, coverage = investment_score(df.iloc[0])
+          assert df.iloc[0]["ticker"] == "RELIANCE"
+          assert score is not None and coverage > 0
+          trade, summary = backtest_daily_bars({})
+          assert trade.empty and summary["Trades"] == 0
+          print("Research engine smoke tests passed")
+          PY
