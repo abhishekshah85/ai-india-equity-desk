@@ -386,6 +386,16 @@ if should_run_scan and symbols:
             st.session_state.scan_results = res
             st.session_state.frames = frames
             st.session_state.scan_time = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%d %b %Y, %I:%M %p IST")
+            if bench is not None and len(bclose) >= 64:
+                benchmark_1m = float(bclose.iloc[-1] / bclose.iloc[-22] - 1) * 100 if len(bclose) >= 22 else np.nan
+                benchmark_3m = float(bclose.iloc[-1] / bclose.iloc[-64] - 1) * 100
+                st.session_state.benchmark_1m = benchmark_1m
+                st.session_state.benchmark_3m = benchmark_3m
+                st.session_state.market_regime = "Bullish" if benchmark_3m > 3 else "Bearish" if benchmark_3m < -3 else "Sideways"
+            else:
+                st.session_state.benchmark_1m = np.nan
+                st.session_state.benchmark_3m = np.nan
+                st.session_state.market_regime = "Unavailable"
             st.session_state.last_auto_refresh_count = auto_refresh_count
         except Exception as e:
             st.error(f"Scan failed: {e}. Try fewer symbols or retry later.")
@@ -433,11 +443,69 @@ if res is not None:
             st.warning("No usable price history returned. Check tickers or retry later.")
     else:
         with main_tabs[0]:
-            st.caption(f"Last scan: {st.session_state.get('scan_time','')} | Price feed: Yahoo Finance via yfinance; not exchange live data.")
-            c1, c2, c3 = st.columns(3)
+            st.caption(f"Last scan: {st.session_state.get('scan_time','')} | Price feed: Yahoo Finance daily candles; not live exchange data.")
+            st.subheader("Market pulse")
+            pulse_cols = st.columns(4)
+            pulse_cols[0].metric("Market trend", st.session_state.get("market_regime", "Unavailable"))
+            pulse_cols[1].metric("Benchmark 1M", f"{st.session_state.get('benchmark_1m', np.nan):+.1f}%" if pd.notna(st.session_state.get("benchmark_1m", np.nan)) else "—")
+            pulse_cols[2].metric("Benchmark 3M", f"{st.session_state.get('benchmark_3m', np.nan):+.1f}%" if pd.notna(st.session_state.get("benchmark_3m", np.nan)) else "—")
+            pulse_cols[3].metric("Stocks above 200 DMA", f"{(res['Above 200 DMA'].mean()*100):.0f}%")
+
+            c1, c2, c3, c4 = st.columns(4)
             c1.metric("Stocks analysed", len(res))
-            c2.metric("Score ≥ threshold", int((res["Score"] >= min_score).sum()))
-            c3.metric("Overall median score", f"{res['Score'].median():.0f}/100")
+            c2.metric("Trading setups ≥ threshold", int(((res["Score"] >= min_score) & res["Above 50 DMA"] & res["Above 200 DMA"]).sum()))
+            c3.metric("BUY CANDIDATE signals", int((res["Signal"] == "BUY CANDIDATE").sum()))
+            c4.metric("Median technical score", f"{res['Score'].median():.0f}/100")
+
+            left, right = st.columns([1.15, 0.85])
+            with left:
+                st.markdown("#### Best 5 trading candidates")
+                trade_candidates = res[(res["Above 50 DMA"]) & (res["Above 200 DMA"])].sort_values(["Score", "Opportunity score"], ascending=False).head(5)
+                if trade_candidates.empty:
+                    st.info("No stocks currently meet the trend filter.")
+                else:
+                    st.dataframe(trade_candidates[["Ticker", "Signal", "Score", "3M return %", "RSI", "Price (₹)"]], use_container_width=True, hide_index=True)
+                st.caption("Ranked by technical setup strength; research and verify live prices before acting.")
+            with right:
+                st.markdown("#### Best 5 long-term research ideas")
+                long_candidates = res[(res["Fundamental coverage"] >= 60) & res["Fundamental score"].notna()].sort_values(["Fundamental score", "Fundamental coverage", "Opportunity score"], ascending=False).head(5)
+                if long_candidates.empty:
+                    st.info("Insufficient fundamental data for long-term ranking. This is not a substitute for filing-based research.")
+                else:
+                    st.dataframe(long_candidates[["Ticker", "Fundamental score", "Fundamental coverage", "ROE %", "Revenue growth %", "Forward P/E"]], use_container_width=True, hide_index=True)
+                st.caption("Research shortlist only. Fundamental snapshots are Yahoo Finance fields, not audited or point-in-time financials.")
+
+            st.markdown("#### Sector strength")
+            sector_data = res[res["Sector"].notna() & ~res["Sector"].isin(["—", "Unavailable", "Not fetched"])].groupby("Sector").agg(
+                Stocks=("Ticker", "count"), Median_3M_Return=("3M return %", "median"), Median_Score=("Score", "median")
+            ).sort_values("Median_3M_Return", ascending=False).head(8)
+            if sector_data.empty:
+                st.info("Sector coverage is not available for this scan.")
+            else:
+                sector_data = sector_data.rename(columns={"Median_3M_Return": "Median 3M return %", "Median_Score": "Median technical score"})
+                st.dataframe(sector_data.reset_index(), use_container_width=True, hide_index=True)
+
+            st.markdown("#### Paper portfolio risk snapshot")
+            paper_positions_overview = {}
+            for paper_trade in st.session_state.get("paper_trades", []):
+                ticker = paper_trade["Ticker"]
+                pos = paper_positions_overview.setdefault(ticker, {"qty": 0, "cost": 0.0})
+                if paper_trade["Side"] == "BUY":
+                    pos["qty"] += paper_trade["Quantity"]
+                    pos["cost"] += paper_trade["Quantity"] * paper_trade["Price"] + paper_trade.get("Fees", 0.0)
+                else:
+                    sold_qty = paper_trade["Quantity"]
+                    avg_cost = paper_trade.get("Average cost", 0.0)
+                    pos["qty"] -= sold_qty
+                    pos["cost"] -= sold_qty * avg_cost
+            paper_positions_overview = {k: v for k, v in paper_positions_overview.items() if v["qty"] > 0}
+            paper_value = sum(v["qty"] * float(res.loc[res["Ticker"] == k, "Price (₹)"].iloc[0]) for k, v in paper_positions_overview.items() if (res["Ticker"] == k).any())
+            paper_cost = sum(v["cost"] for v in paper_positions_overview.values())
+            paper_risk_cols = st.columns(3)
+            paper_risk_cols[0].metric("Open paper positions", len(paper_positions_overview))
+            paper_risk_cols[1].metric("Paper exposure", f"₹{paper_value:,.0f}")
+            paper_risk_cols[2].metric("Unrealised P&L", f"₹{paper_value-paper_cost:,.0f}" if paper_positions_overview else "₹0")
+            st.caption("Risk snapshot covers this browser session's virtual paper portfolio only; it is not connected to your Zerodha holdings.")
 
             st.subheader("Median score by universe")
             st.caption("Median of the current Score column (technical score), calculated separately for each segment. This is not the combined Opportunity score.")
