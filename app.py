@@ -1168,11 +1168,21 @@ with main_tabs[3]:
                     st.error("Insufficient virtual cash for this order.")
                 else:
                     if supabase is not None:
-                        supabase.table("paper_trades").insert({
-                            "user_id": paper_user_id, "ticker": paper_ticker, "side": "BUY",
-                            "quantity": int(paper_qty), "price": float(order_price), "fees": fees,
-                            "average_cost": 0.0, "stop_loss": float(stop_loss_price)
-                        }).execute()
+                        try:
+                            supabase.table("paper_trades").insert({
+                                "user_id": paper_user_id, "ticker": paper_ticker, "side": "BUY",
+                                "quantity": int(paper_qty), "price": float(order_price), "fees": fees,
+                                "average_cost": 0.0, "stop_loss": float(stop_loss_price)
+                            }).execute()
+                        except Exception as order_error:
+                            error_text = str(order_error)
+                            if "stop_loss" in error_text.lower() and ("column" in error_text.lower() or "schema cache" in error_text.lower()):
+                                st.error("Supabase database is missing the paper-trading stop_loss column. No order was saved and no cash was deducted. The database migration must be applied before BUY orders with stop-loss can be saved.")
+                                st.code("ALTER TABLE public.paper_trades ADD COLUMN IF NOT EXISTS stop_loss numeric(14,2);")
+                            else:
+                                st.error("Supabase rejected the paper BUY. No cash was deducted. Database response:")
+                                st.code(error_text[:1200])
+                            st.stop()
                         supabase.table("paper_accounts").update({"cash": st.session_state.paper_cash - total_cost}).eq("user_id", paper_user_id).execute()
                     else:
                         st.session_state.paper_cash -= total_cost
