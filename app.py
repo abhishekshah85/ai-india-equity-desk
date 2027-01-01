@@ -1211,7 +1211,64 @@ with main_tabs[3]:
 
     st.markdown("**Open paper positions**")
     if paper_open_rows:
-        st.dataframe(pd.DataFrame(paper_open_rows), use_container_width=True, hide_index=True)
+        st.caption("Expand a stock to see its BUY, SELL, stop-loss and position details. Use Clear position to close the full virtual holding at the latest observed scan price.")
+        for position in paper_open_rows:
+            ticker = position["Ticker"]
+            pos_cols = st.columns([3, 2, 2])
+            pos_cols[0].markdown(f"**{ticker}**")
+            pos_cols[0].caption(f"{position['Quantity']} shares · Avg ₹{position['Average cost (₹)']:,.2f}")
+            pos_cols[1].metric("Unrealised P&L", f"₹{position['Unrealised P&L (₹)']:,.2f}")
+            if pos_cols[2].button("Clear position", key=f"clear_paper_{ticker}", type="secondary", use_container_width=True):
+                held_qty = int(position["Quantity"])
+                exit_price = float(paper_prices.get(ticker, position["Average cost (₹)"]))
+                avg_cost = float(position["Average cost (₹)"])
+                fees = held_qty * exit_price * 0.0005
+                proceeds = held_qty * exit_price - fees
+                realised = proceeds - avg_cost * held_qty
+                if supabase is not None:
+                    supabase.table("paper_trades").insert({
+                        "user_id": paper_user_id, "ticker": ticker, "side": "SELL",
+                        "quantity": held_qty, "price": exit_price, "fees": fees,
+                        "average_cost": avg_cost
+                    }).execute()
+                    supabase.table("paper_accounts").update({
+                        "cash": st.session_state.paper_cash + proceeds,
+                        "realised_pnl": st.session_state.paper_realised_pnl + realised
+                    }).eq("user_id", paper_user_id).execute()
+                else:
+                    st.session_state.paper_cash += proceeds
+                    st.session_state.paper_realised_pnl += realised
+                    st.session_state.paper_trades.append({
+                        "Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                        "Ticker": ticker, "Side": "SELL", "Quantity": held_qty,
+                        "Price": exit_price, "Fees": fees, "Average cost": avg_cost
+                    })
+                st.success(f"Closed {ticker}: virtual SELL {held_qty} at ₹{exit_price:,.2f}. Realised P&L ₹{realised:,.2f}.")
+                st.rerun()
+            with st.expander(f"Open {ticker} — trading controls", expanded=False):
+                position_tabs = st.tabs(["POSITION", "BUY", "SELL", "STOP-LOSS"])
+                with position_tabs[0]:
+                    detail_cols = st.columns(3)
+                    detail_cols[0].metric("Quantity", f"{position['Quantity']}")
+                    detail_cols[1].metric("Average cost", f"₹{position['Average cost (₹)']:,.2f}")
+                    detail_cols[2].metric("Latest observed price", f"₹{position['Latest scan price (₹)']:,.2f}")
+                    st.metric("Market value", f"₹{position['Market value (₹)']:,.2f}",
+                              delta=f"₹{position['Unrealised P&L (₹)']:,.2f} unrealised")
+                with position_tabs[1]:
+                    st.caption(f"To add to {ticker}, use the Place a virtual order form above, select BUY, enter your quantity and order price.")
+                    st.write(f"Latest observed scan price: ₹{position['Latest scan price (₹)']:,.2f}")
+                with position_tabs[2]:
+                    st.caption(f"To partially or fully reduce {ticker}, use the Place a virtual order form above, select SELL and enter quantity and order price. You cannot sell more than the open holding.")
+                    st.write(f"Currently available to sell: {position['Quantity']} shares.")
+                with position_tabs[3]:
+                    stop_values = [float(t.get("Stop loss (₹)")) for t in st.session_state.paper_trades
+                                   if t.get("Ticker") == ticker and t.get("Side") == "BUY"
+                                   and t.get("Stop loss (₹)") is not None and pd.notna(t.get("Stop loss (₹)"))]
+                    if stop_values:
+                        st.metric("Saved stop-loss trigger", f"₹{stop_values[-1]:,.2f}")
+                    else:
+                        st.info("No stop-loss is saved for this holding. The next BUY order can include one.")
+                    st.caption("Stop-loss is simulated on refreshed scans; it is not a continuous broker/exchange trigger.")
     else:
         st.info("No open paper positions.")
     with st.expander("📜 View paper trading history", expanded=False):
