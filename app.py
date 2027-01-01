@@ -9,7 +9,7 @@ import requests
 from research_engine import trading_score, backtest_daily_bars, investment_score
 from supabase import create_client
 
-BUILD_ID = "2027-01-01-mobile-investing-v9"
+BUILD_ID = "2027-01-01-mobile-investing-v10-trade-idea-tabs"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -916,6 +916,45 @@ if res is not None:
                     st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
                 else:
                     render_stock_cards(segment_rows, limit=10)
+            st.markdown("---")
+            st.subheader("Selected trading idea — Buy / Sell / Stop-loss")
+            st.caption("Select any stock from the current scan to see its trade plan in one place and prefill it in Paper trading.")
+            idea_options = res["Ticker"].dropna().astype(str).tolist()
+            default_idea = st.session_state.get("selected_trading_idea", idea_options[0] if idea_options else None)
+            idea_index = idea_options.index(default_idea) if default_idea in idea_options else 0
+            selected_idea = st.selectbox("Select stock for trade plan", idea_options, index=idea_index, key="selected_trading_idea")
+            idea_row = res.loc[res["Ticker"] == selected_idea].iloc[0]
+            buy_low = idea_row.get("Buy zone low (₹)", np.nan)
+            buy_high = idea_row.get("Buy zone high (₹)", np.nan)
+            stop_price = idea_row.get("Stop-loss (₹)", np.nan)
+            target_one = idea_row.get("Sell / Target 1 (₹)", np.nan)
+            target_two = idea_row.get("Target 2 (₹)", np.nan)
+            plan_buy, plan_sell, plan_stop = st.tabs(["BUY / Entry", "SELL / Targets", "STOP-LOSS & Paper trade"])
+            with plan_buy:
+                buy_cols = st.columns(3)
+                buy_cols[0].metric("Buy zone — Low", f"₹{buy_low:,.2f}" if pd.notna(buy_low) else "Wait")
+                buy_cols[1].metric("Buy zone — High", f"₹{buy_high:,.2f}" if pd.notna(buy_high) else "—")
+                buy_cols[2].metric("Latest scan price", f"₹{idea_row['Price (₹)']:,.2f}" if pd.notna(idea_row.get("Price (₹)", np.nan)) else "—")
+                st.write(f"**Setup:** {idea_row.get('Strategy', 'No valid setup')} · **Instruction:** {idea_row.get('Trade instruction', 'Wait')}")
+            with plan_sell:
+                sell_cols = st.columns(2)
+                sell_cols[0].metric("Sell target 1", f"₹{target_one:,.2f}" if pd.notna(target_one) else "—")
+                sell_cols[1].metric("Sell target 2", f"₹{target_two:,.2f}" if pd.notna(target_two) else "—")
+                st.caption("Targets are indicative strategy levels, not guaranteed exit prices. Consider partial profit booking and reassess the setup.")
+            with plan_stop:
+                stop_cols = st.columns(3)
+                stop_cols[0].metric("Stop-loss", f"₹{stop_price:,.2f}" if pd.notna(stop_price) else "Unavailable")
+                planned_entry = (buy_low + buy_high) / 2 if pd.notna(buy_low) and pd.notna(buy_high) else np.nan
+                stop_cols[1].metric("Planned entry", f"₹{planned_entry:,.2f}" if pd.notna(planned_entry) else "Wait")
+                risk_per_share = planned_entry - stop_price if pd.notna(planned_entry) and pd.notna(stop_price) else np.nan
+                stop_cols[2].metric("Risk / share", f"₹{risk_per_share:,.2f}" if pd.notna(risk_per_share) and risk_per_share > 0 else "—")
+                if st.button("Prepare this stock in Paper trading", key="prepare_idea_paper_trade", type="primary", use_container_width=True):
+                    st.session_state["paper_ticker"] = selected_idea
+                    st.session_state["paper_side"] = "BUY"
+                    st.success(f"{selected_idea} selected for a BUY order. Open the Paper trading tab to enter quantity and place the virtual order.")
+                st.caption("Preparing a paper order does not execute it. Confirm quantity and submit it in the Paper trading tab.")
+            st.caption("All levels are based on daily-chart data from Yahoo Finance and may be delayed. Verify the live quote before any real trade.")
+
             st.subheader("Trading watchlist")
             view = res[res["Score"] >= min_score].copy()
             st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200", "10D low"], errors="ignore"), use_container_width=True, hide_index=True)
