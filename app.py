@@ -9,7 +9,7 @@ import requests
 from research_engine import trading_score, backtest_daily_bars, investment_score
 from supabase import create_client
 
-BUILD_ID = "2027-01-01-mobile-investing-v11-trade-idea-tabs-top"
+BUILD_ID = "2027-01-01-mobile-investing-v12-price-stop-orders"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -1018,7 +1018,8 @@ with main_tabs[3]:
         st.session_state.paper_trades = [{
             "Time": trade["executed_at"], "Ticker": trade["ticker"], "Side": trade["side"],
             "Quantity": int(trade["quantity"]), "Price": float(trade["price"]),
-            "Fees": float(trade["fees"]), "Average cost": float(trade["average_cost"])
+            "Fees": float(trade["fees"]), "Average cost": float(trade["average_cost"]),
+            "Stop loss (₹)": float(trade["stop_loss"]) if trade.get("stop_loss") is not None else np.nan
         } for trade in paper_ledger]
     else:
         if "paper_initial_capital" not in st.session_state:
@@ -1062,6 +1063,56 @@ with main_tabs[3]:
             pos["cost"] -= trade["Quantity"] * trade["Average cost"]
     paper_positions = {k: v for k, v in paper_positions.items() if v["qty"] > 0}
 
+    # Simulate stop-loss exits when a refreshed scan observes the market price at/below the saved trigger.
+    stop_events = []
+    for ticker, pos in list(paper_positions.items()):
+        ticker_buys = [t for t in st.session_state.paper_trades
+                       if t.get("Ticker") == ticker and t.get("Side") == "BUY"
+                       and pd.notna(t.get("Stop loss (₹)", np.nan))]
+        if not ticker_buys:
+            continue
+        trigger_price = float(ticker_buys[-1]["Stop loss (₹)"])
+        observed_price = float(paper_prices.get(ticker, np.nan))
+        if pd.notna(observed_price) and observed_price > 0 and observed_price <= trigger_price:
+            qty_to_sell = int(pos["qty"])
+            avg_cost = pos["cost"] / pos["qty"]
+            fees = qty_to_sell * observed_price * 0.0005
+            proceeds = qty_to_sell * observed_price - fees
+            realised = proceeds - avg_cost * qty_to_sell
+            if supabase is not None:
+                supabase.table("paper_trades").insert({
+                    "user_id": paper_user_id, "ticker": ticker, "side": "SELL",
+                    "quantity": qty_to_sell, "price": observed_price, "fees": fees,
+                    "average_cost": avg_cost
+                }).execute()
+                supabase.table("paper_accounts").update({
+                    "cash": st.session_state.paper_cash + proceeds,
+                    "realised_pnl": st.session_state.paper_realised_pnl + realised
+                }).eq("user_id", paper_user_id).execute()
+                st.session_state.paper_cash += proceeds
+                st.session_state.paper_realised_pnl += realised
+            else:
+                st.session_state.paper_cash += proceeds
+                st.session_state.paper_realised_pnl += realised
+                st.session_state.paper_trades.append({
+                    "Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                    "Ticker": ticker, "Side": "SELL", "Quantity": qty_to_sell,
+                    "Price": observed_price, "Fees": fees, "Average cost": avg_cost
+                })
+            stop_events.append(f"{ticker}: stop-loss ₹{trigger_price:,.2f} triggered; virtual SELL {qty_to_sell} at observed ₹{observed_price:,.2f}.")
+    for event in stop_events:
+        st.warning("Automatic paper stop-loss: " + event)
+    if stop_events and supabase is not None:
+        refreshed_ledger = supabase.table("paper_trades").select("*").eq("user_id", paper_user_id).order("id").execute().data
+        st.session_state.paper_trades = [{
+            "Time": trade["executed_at"], "Ticker": trade["ticker"], "Side": trade["side"],
+            "Quantity": int(trade["quantity"]), "Price": float(trade["price"]),
+            "Fees": float(trade["fees"]), "Average cost": float(trade["average_cost"]),
+            "Stop loss (₹)": float(trade["stop_loss"]) if trade.get("stop_loss") is not None else np.nan
+        } for trade in refreshed_ledger]
+    if stop_events:
+        st.rerun()
+
     paper_open_rows = []
     market_value = 0.0
     for ticker, pos in paper_positions.items():
@@ -1086,20 +1137,31 @@ with main_tabs[3]:
     st.caption("Indicative simulated costs: 0.05% of trade value on each buy/sell. Taxes, actual brokerage, spread, slippage, circuit limits and execution queues are not fully modelled.")
 
     if res is not None and not res.empty:
-        with st.form("paper_order_form"):
-            st.markdown("**Place a virtual order**")
-            order_col1, order_col2, order_col3 = st.columns(3)
-            paper_ticker = order_col1.selectbox("Stock", res["Ticker"].tolist(), key="paper_ticker")
-            paper_side = order_col2.selectbox("Side", ["BUY", "SELL"], key="paper_side")
-            paper_qty = order_col3.number_input("Quantity", min_value=1, max_value=1000000, value=1, step=1, key="paper_qty")
-            order_price = float(paper_prices.get(paper_ticker, 0))
-            st.caption(f"Reference execution price: ₹{order_price:,.2f} (latest scan price, not guaranteed live)")
-            submitted = st.form_submit_button("Place paper order")
+        st.markdown("**Place a virtual order**")
+        order_col1, order_col2 = st.columns(2)
+        paper_ticker = order_col1.selectbox("Stock", res["Ticker"].tolist(), key="paper_ticker")
+        paper_side = order_col2.selectbox("Side", ["BUY", "SELL"], key="paper_side")
+        reference_price = float(paper_prices.get(paper_ticker, 0) or 0)
+        paper_qty = st.number_input("Quantity", min_value=1, max_value=1000000, value=1, step=1, key="paper_qty")
+        order_price = st.number_input("Order price (₹)", min_value=0.01, value=max(reference_price, 0.01),
+                                      step=0.05, format="%.2f", key="paper_order_price",
+                                      help="Your virtual execution price. This is a simulated fill, not a live exchange order.")
+        stop_loss_price = None
+        if paper_side == "BUY":
+            stop_default = float(res.loc[res["Ticker"] == paper_ticker, "Stop-loss (₹)"].iloc[0]) if "Stop-loss (₹)" in res.columns and pd.notna(res.loc[res["Ticker"] == paper_ticker, "Stop-loss (₹)"].iloc[0]) else 0.01
+            stop_loss_price = st.number_input("Stop-loss trigger price (₹)", min_value=0.01,
+                                              value=max(stop_default, 0.01), step=0.05, format="%.2f",
+                                              key="paper_stop_loss_price",
+                                              help="For a BUY holding, the paper position will be sold when the latest observed scan price is at or below this level.")
+            st.caption(f"Latest scan reference: ₹{reference_price:,.2f}. Stop-loss is checked when the app refreshes/scans; it is not a continuous or broker-connected trigger.")
+        submitted = st.button("Place virtual order", type="primary", use_container_width=True, key="submit_paper_order")
         if submitted:
-            trade_value = int(paper_qty) * order_price
+            trade_value = int(paper_qty) * float(order_price)
             fees = trade_value * 0.0005
             if order_price <= 0:
-                st.error("No valid reference price is available for this stock.")
+                st.error("Enter a valid order price.")
+            elif paper_side == "BUY" and (stop_loss_price is None or stop_loss_price >= order_price):
+                st.error("For a BUY order, stop-loss must be below the order price.")
             elif paper_side == "BUY":
                 total_cost = trade_value + fees
                 if total_cost > st.session_state.paper_cash:
@@ -1108,15 +1170,16 @@ with main_tabs[3]:
                     if supabase is not None:
                         supabase.table("paper_trades").insert({
                             "user_id": paper_user_id, "ticker": paper_ticker, "side": "BUY",
-                            "quantity": int(paper_qty), "price": order_price, "fees": fees, "average_cost": 0.0
+                            "quantity": int(paper_qty), "price": float(order_price), "fees": fees,
+                            "average_cost": 0.0, "stop_loss": float(stop_loss_price)
                         }).execute()
                         supabase.table("paper_accounts").update({"cash": st.session_state.paper_cash - total_cost}).eq("user_id", paper_user_id).execute()
                     else:
                         st.session_state.paper_cash -= total_cost
                         st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                            "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": order_price,
-                            "Fees": fees, "Average cost": 0.0})
-                    st.success(f"Paper BUY saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}.")
+                            "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": float(order_price),
+                            "Fees": fees, "Average cost": 0.0, "Stop loss (₹)": float(stop_loss_price)})
+                    st.success(f"Paper BUY saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}; stop-loss ₹{stop_loss_price:,.2f}.")
                     st.rerun()
             else:
                 held = paper_positions.get(paper_ticker, {}).get("qty", 0)
@@ -1129,7 +1192,7 @@ with main_tabs[3]:
                     if supabase is not None:
                         supabase.table("paper_trades").insert({
                             "user_id": paper_user_id, "ticker": paper_ticker, "side": "SELL",
-                            "quantity": int(paper_qty), "price": order_price, "fees": fees, "average_cost": avg_cost
+                            "quantity": int(paper_qty), "price": float(order_price), "fees": fees, "average_cost": avg_cost
                         }).execute()
                         supabase.table("paper_accounts").update({
                             "cash": st.session_state.paper_cash + proceeds,
@@ -1139,7 +1202,7 @@ with main_tabs[3]:
                         st.session_state.paper_cash += proceeds
                         st.session_state.paper_realised_pnl += realised
                         st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                            "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": order_price,
+                            "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": float(order_price),
                             "Fees": fees, "Average cost": avg_cost})
                     st.success(f"Paper SELL saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
                     st.rerun()
