@@ -9,7 +9,7 @@ import requests
 from research_engine import trading_score, backtest_daily_bars, investment_score
 from supabase import create_client
 
-BUILD_ID = "2027-01-01-paper-market-limit-execution-v13"
+BUILD_ID = "2027-01-01-paper-position-buy-sell-partials-v14"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -1281,11 +1281,103 @@ with main_tabs[3]:
                     st.metric("Market value", f"₹{position['Market value (₹)']:,.2f}",
                               delta=f"₹{position['Unrealised P&L (₹)']:,.2f} unrealised")
                 with position_tabs[1]:
-                    st.caption(f"To add to {ticker}, use the Place a virtual order form above, select BUY, enter your quantity and order price.")
-                    st.write(f"Latest observed scan price: ₹{position['Latest scan price (₹)']:,.2f}")
+                    st.caption(f"Add to your {ticker} holding. You can buy any quantity; the existing position remains open.")
+                    st.metric("Latest observed price", f"₹{position['Latest scan price (₹)']:,.2f}")
+                    with st.form(f"position_buy_form_{ticker}"):
+                        buy_qty = st.number_input("Buy quantity", min_value=1, max_value=1000000, value=1, step=1, key=f"position_buy_qty_{ticker}")
+                        buy_type = st.radio("Buy order type", ["Market", "Limit"], horizontal=True, key=f"position_buy_type_{ticker}")
+                        buy_limit = None
+                        if buy_type == "Limit":
+                            buy_limit = st.number_input("Buy limit price (₹)", min_value=0.01, value=max(float(position["Latest scan price (₹)"]), 0.01), step=0.05, key=f"position_buy_limit_{ticker}")
+                        buy_stop = st.number_input("Stop-loss trigger (₹)", min_value=0.01,
+                                                   value=max(float(position["Average cost (₹)"]) * 0.95, 0.01), step=0.05,
+                                                   key=f"position_buy_stop_{ticker}")
+                        buy_submit = st.form_submit_button(f"Buy {ticker}", type="primary", use_container_width=True)
+                    if buy_submit:
+                        observed = float(paper_prices.get(ticker, 0) or 0)
+                        fill = observed if buy_type == "Market" else (observed if observed > 0 and observed <= float(buy_limit) else None)
+                        if fill is None or fill <= 0:
+                            st.warning(f"Limit BUY not filled. Latest observed price ₹{observed:,.2f} is above your limit ₹{float(buy_limit):,.2f}. No trade or cash movement.")
+                        elif float(buy_stop) >= fill:
+                            st.error("Stop-loss must be below the simulated BUY execution price.")
+                        else:
+                            value = int(buy_qty) * fill
+                            fees = value * 0.0005
+                            total = value + fees
+                            if total > float(st.session_state.paper_cash):
+                                st.error("Insufficient virtual cash for this partial BUY.")
+                            else:
+                                try:
+                                    if supabase is not None:
+                                        supabase.table("paper_trades").insert({
+                                            "user_id": paper_user_id, "ticker": ticker, "side": "BUY",
+                                            "quantity": int(buy_qty), "price": fill, "fees": fees,
+                                            "average_cost": 0.0, "stop_loss": float(buy_stop)
+                                        }).execute()
+                                        supabase.table("paper_accounts").update({
+                                            "cash": float(st.session_state.paper_cash) - total
+                                        }).eq("user_id", paper_user_id).execute()
+                                    else:
+                                        st.session_state.paper_trades.append({
+                                            "Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                                            "Ticker": ticker, "Side": "BUY", "Quantity": int(buy_qty),
+                                            "Price": fill, "Fees": fees, "Average cost": 0.0,
+                                            "Stop loss (₹)": float(buy_stop)
+                                        })
+                                    st.success(f"Bought {int(buy_qty)} {ticker} at ₹{fill:,.2f}.")
+                                    st.rerun()
+                                except Exception as buy_error:
+                                    st.error(f"Partial BUY was not completed: {str(buy_error)[:800]}")
                 with position_tabs[2]:
-                    st.caption(f"To partially or fully reduce {ticker}, use the Place a virtual order form above, select SELL and enter quantity and order price. You cannot sell more than the open holding.")
-                    st.write(f"Currently available to sell: {position['Quantity']} shares.")
+                    st.caption("Sell part or all of this holding. The quantity cannot exceed your open shares.")
+                    st.metric("Available quantity", f"{position['Quantity']} shares")
+                    st.metric("Latest observed price", f"₹{position['Latest scan price (₹)']:,.2f}")
+                    with st.form(f"position_sell_form_{ticker}"):
+                        sell_qty = st.number_input("Sell quantity", min_value=1, max_value=int(position["Quantity"]),
+                                                    value=1, step=1, key=f"position_sell_qty_{ticker}")
+                        sell_type = st.radio("Sell order type", ["Market", "Limit"], horizontal=True, key=f"position_sell_type_{ticker}")
+                        sell_limit = None
+                        if sell_type == "Limit":
+                            sell_limit = st.number_input("Sell limit price (₹)", min_value=0.01,
+                                                         value=max(float(position["Latest scan price (₹)"]), 0.01),
+                                                         step=0.05, key=f"position_sell_limit_{ticker}")
+                        sell_submit = st.form_submit_button(f"Sell {ticker}", type="primary", use_container_width=True)
+                    if sell_submit:
+                        observed = float(paper_prices.get(ticker, 0) or 0)
+                        fill = observed if sell_type == "Market" else (observed if observed > 0 and observed >= float(sell_limit) else None)
+                        if fill is None or fill <= 0:
+                            st.warning(f"Limit SELL not filled. Latest observed price ₹{observed:,.2f} is below your limit ₹{float(sell_limit):,.2f}. No trade or cash movement.")
+                        else:
+                            held_qty = int(position["Quantity"])
+                            qty_to_sell = int(sell_qty)
+                            avg_cost = float(position["Average cost (₹)"])
+                            value = qty_to_sell * fill
+                            fees = value * 0.0005
+                            proceeds = value - fees
+                            realised = proceeds - avg_cost * qty_to_sell
+                            try:
+                                if supabase is not None:
+                                    supabase.table("paper_trades").insert({
+                                        "user_id": paper_user_id, "ticker": ticker, "side": "SELL",
+                                        "quantity": qty_to_sell, "price": fill, "fees": fees,
+                                        "average_cost": avg_cost
+                                    }).execute()
+                                    supabase.table("paper_accounts").update({
+                                        "cash": float(st.session_state.paper_cash) + proceeds,
+                                        "realised_pnl": float(st.session_state.paper_realised_pnl) + realised
+                                    }).eq("user_id", paper_user_id).execute()
+                                else:
+                                    st.session_state.paper_trades.append({
+                                        "Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
+                                        "Ticker": ticker, "Side": "SELL", "Quantity": qty_to_sell,
+                                        "Price": fill, "Fees": fees, "Average cost": avg_cost
+                                    })
+                                    st.session_state.paper_cash += proceeds
+                                    st.session_state.paper_realised_pnl += realised
+                                st.success(f"Sold {qty_to_sell} of {ticker} at ₹{fill:,.2f}. Realised P&L: ₹{realised:,.2f}.")
+                                st.rerun()
+                            except Exception as sell_error:
+                                st.error(f"Partial SELL was not completed: {str(sell_error)[:800]}")
                 with position_tabs[3]:
                     stop_values = [float(t.get("Stop loss (₹)")) for t in st.session_state.paper_trades
                                    if t.get("Ticker") == ticker and t.get("Side") == "BUY"
