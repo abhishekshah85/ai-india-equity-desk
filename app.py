@@ -9,7 +9,7 @@ import requests
 from research_engine import trading_score, backtest_daily_bars, investment_score
 from supabase import create_client
 
-BUILD_ID = "2027-01-01-mobile-investing-v12-price-stop-orders"
+BUILD_ID = "2027-01-01-paper-market-limit-execution-v13"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -1142,10 +1142,16 @@ with main_tabs[3]:
         paper_ticker = order_col1.selectbox("Stock", res["Ticker"].tolist(), key="paper_ticker")
         paper_side = order_col2.selectbox("Side", ["BUY", "SELL"], key="paper_side")
         reference_price = float(paper_prices.get(paper_ticker, 0) or 0)
+        order_type = st.radio("Order type", ["Market", "Limit"], horizontal=True, key="paper_order_type",
+                              help="Market fills at the latest observed scan price. Limit fills only when that price meets your limit.")
         paper_qty = st.number_input("Quantity", min_value=1, max_value=1000000, value=1, step=1, key="paper_qty")
-        order_price = st.number_input("Order price (₹)", min_value=0.01, value=max(reference_price, 0.01),
-                                      step=0.05, format="%.2f", key="paper_order_price",
-                                      help="Your virtual execution price. This is a simulated fill, not a live exchange order.")
+        limit_price = None
+        if order_type == "Limit":
+            limit_price = st.number_input("Limit price (₹)", min_value=0.01,
+                                           value=max(reference_price, 0.01), step=0.05, format="%.2f",
+                                           key="paper_limit_price",
+                                           help="BUY fills only at or below this price; SELL fills only at or above it.")
+        st.metric("Latest observed price", f"₹{reference_price:,.2f}" if reference_price > 0 else "Unavailable")
         stop_loss_price = None
         if paper_side == "BUY":
             stop_default = float(res.loc[res["Ticker"] == paper_ticker, "Stop-loss (₹)"].iloc[0]) if "Stop-loss (₹)" in res.columns and pd.notna(res.loc[res["Ticker"] == paper_ticker, "Stop-loss (₹)"].iloc[0]) else 0.01
@@ -1153,15 +1159,25 @@ with main_tabs[3]:
                                               value=max(stop_default, 0.01), step=0.05, format="%.2f",
                                               key="paper_stop_loss_price",
                                               help="For a BUY holding, the paper position will be sold when the latest observed scan price is at or below this level.")
-            st.caption(f"Latest scan reference: ₹{reference_price:,.2f}. Stop-loss is checked when the app refreshes/scans; it is not a continuous or broker-connected trigger.")
+            st.caption("Stop-loss is checked when the app refreshes/scans; it is not a continuous or broker-connected trigger.")
         submitted = st.button("Place virtual order", type="primary", use_container_width=True, key="submit_paper_order")
         if submitted:
-            trade_value = int(paper_qty) * float(order_price)
+            if reference_price <= 0:
+                st.error("No valid observed market price is available. Refresh the scan before placing an order.")
+                st.stop()
+            if order_type == "Market":
+                execution_price = reference_price
+            elif paper_side == "BUY" and reference_price <= float(limit_price):
+                execution_price = reference_price
+            elif paper_side == "SELL" and reference_price >= float(limit_price):
+                execution_price = reference_price
+            else:
+                st.info(f"Limit order not filled. Latest observed price ₹{reference_price:,.2f} does not meet your {paper_side} limit of ₹{float(limit_price):,.2f}. No trade or cash movement was recorded.")
+                st.stop()
+            trade_value = int(paper_qty) * float(execution_price)
             fees = trade_value * 0.0005
-            if order_price <= 0:
-                st.error("Enter a valid order price.")
-            elif paper_side == "BUY" and (stop_loss_price is None or stop_loss_price >= order_price):
-                st.error("For a BUY order, stop-loss must be below the order price.")
+            if paper_side == "BUY" and (stop_loss_price is None or stop_loss_price >= execution_price):
+                st.error("For a BUY order, stop-loss must be below the actual simulated execution price.")
             elif paper_side == "BUY":
                 total_cost = trade_value + fees
                 if total_cost > st.session_state.paper_cash:
@@ -1171,7 +1187,7 @@ with main_tabs[3]:
                         try:
                             supabase.table("paper_trades").insert({
                                 "user_id": paper_user_id, "ticker": paper_ticker, "side": "BUY",
-                                "quantity": int(paper_qty), "price": float(order_price), "fees": fees,
+                                "quantity": int(paper_qty), "price": float(execution_price), "fees": fees,
                                 "average_cost": 0.0, "stop_loss": float(stop_loss_price)
                             }).execute()
                         except Exception as order_error:
@@ -1187,9 +1203,9 @@ with main_tabs[3]:
                     else:
                         st.session_state.paper_cash -= total_cost
                         st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                            "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": float(order_price),
+                            "Ticker": paper_ticker, "Side": "BUY", "Quantity": int(paper_qty), "Price": float(execution_price),
                             "Fees": fees, "Average cost": 0.0, "Stop loss (₹)": float(stop_loss_price)})
-                    st.success(f"Paper BUY saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}; stop-loss ₹{stop_loss_price:,.2f}.")
+                    st.success(f"Paper BUY saved: {paper_qty} {paper_ticker} at ₹{execution_price:,.2f}; stop-loss ₹{stop_loss_price:,.2f}.")
                     st.rerun()
             else:
                 held = paper_positions.get(paper_ticker, {}).get("qty", 0)
@@ -1202,7 +1218,7 @@ with main_tabs[3]:
                     if supabase is not None:
                         supabase.table("paper_trades").insert({
                             "user_id": paper_user_id, "ticker": paper_ticker, "side": "SELL",
-                            "quantity": int(paper_qty), "price": float(order_price), "fees": fees, "average_cost": avg_cost
+                            "quantity": int(paper_qty), "price": float(execution_price), "fees": fees, "average_cost": avg_cost
                         }).execute()
                         supabase.table("paper_accounts").update({
                             "cash": st.session_state.paper_cash + proceeds,
@@ -1212,9 +1228,9 @@ with main_tabs[3]:
                         st.session_state.paper_cash += proceeds
                         st.session_state.paper_realised_pnl += realised
                         st.session_state.paper_trades.append({"Time": pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d %H:%M:%S %Z"),
-                            "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": float(order_price),
+                            "Ticker": paper_ticker, "Side": "SELL", "Quantity": int(paper_qty), "Price": float(execution_price),
                             "Fees": fees, "Average cost": avg_cost})
-                    st.success(f"Paper SELL saved: {paper_qty} {paper_ticker} at ₹{order_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
+                    st.success(f"Paper SELL saved: {paper_qty} {paper_ticker} at ₹{execution_price:,.2f}. Realised P&L: ₹{realised:,.2f}.")
                     st.rerun()
     else:
         st.info("Run a stock scan first to load reference prices for paper orders.")
@@ -1370,7 +1386,7 @@ with main_tabs[5]:
         language="text"
     )
 
-    st.caption("Version 2.2 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper trading is virtual, session-only, and uses latest scan prices. Use official NSE/BSE filings and live Zerodha quotes before trading.")
+    st.caption("Version 2.3 limitations: no broker login or real order placement; market data is Yahoo Finance via yfinance and may be delayed. Paper Market orders use the latest observed scan price; Limit orders fill only when that observed price meets the limit. Paper trading is virtual. Use official NSE/BSE filings and live Zerodha quotes before trading.")
 
 
 with main_tabs[6]:
