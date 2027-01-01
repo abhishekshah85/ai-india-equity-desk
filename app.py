@@ -9,7 +9,7 @@ import requests
 from research_engine import trading_score, backtest_daily_bars, investment_score
 from supabase import create_client
 
-BUILD_ID = "2027-01-01-mobile-investing-v10-trade-idea-tabs"
+BUILD_ID = "2027-01-01-mobile-investing-v11-trade-idea-tabs-top"
 
 st.set_page_config(page_title="AI India Equity Desk", page_icon="📈", layout="wide")
 
@@ -894,29 +894,6 @@ if res is not None:
 
 
         with main_tabs[1]:
-            st.subheader("Top 20 opportunities")
-            st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
-            top20_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
-                          "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Opportunity score", "Score",
-                          "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
-            render_stock_cards(res, limit=20)
-
-            st.subheader("Top 10 by market-cap segment")
-            st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
-            recommendation_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
-                                   "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Trading score",
-                                   "Opportunity score", "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
-            segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
-            if use_custom:
-                segments = ["Custom list"]
-            for segment in segments:
-                segment_rows = res[res["Universe segment"] == segment].sort_values("Opportunity score", ascending=False).head(10)
-                st.markdown(f"**{segment} — Top {len(segment_rows)}**")
-                if segment_rows.empty:
-                    st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
-                else:
-                    render_stock_cards(segment_rows, limit=10)
-            st.markdown("---")
             st.subheader("Selected trading idea — Buy / Sell / Stop-loss")
             st.caption("Select any stock from the current scan to see its trade plan in one place and prefill it in Paper trading.")
             idea_options = res["Ticker"].dropna().astype(str).tolist()
@@ -955,6 +932,29 @@ if res is not None:
                 st.caption("Preparing a paper order does not execute it. Confirm quantity and submit it in the Paper trading tab.")
             st.caption("All levels are based on daily-chart data from Yahoo Finance and may be delayed. Verify the live quote before any real trade.")
 
+            st.markdown("---")
+            st.subheader("Top 20 opportunities")
+            st.caption("Ranked using 65% technical score and 35% fundamental score when fundamental coverage is at least 60%; otherwise technical score is discounted. Fundamentals are indicative Yahoo Finance fields, not audited filings.")
+            top20_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
+                          "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Opportunity score", "Score",
+                          "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
+            render_stock_cards(res, limit=20)
+
+            st.subheader("Top 10 by market-cap segment")
+            st.caption("Each segment is ranked separately by opportunity score. These are screening candidates, not guaranteed buy calls. Custom lists are shown separately.")
+            recommendation_cols = ["Ticker", "Signal", "Strategy", "Trade instruction", "Buy zone low (₹)", "Buy zone high (₹)",
+                                   "Stop-loss (₹)", "Sell / Target 1 (₹)", "Target 2 (₹)", "Trading score",
+                                   "Opportunity score", "Price (₹)", "Day high (₹)", "Day low (₹)", "52W high (₹)", "52W low (₹)", "3M return %", "RSI", "Above 200 DMA"]
+            segments = ["Nifty 100", "Nifty Midcap 101–250", "Nifty 251–500"]
+            if use_custom:
+                segments = ["Custom list"]
+            for segment in segments:
+                segment_rows = res[res["Universe segment"] == segment].sort_values("Opportunity score", ascending=False).head(10)
+                st.markdown(f"**{segment} — Top {len(segment_rows)}**")
+                if segment_rows.empty:
+                    st.info(f"No usable scanned candidates in {segment}. Check the universe download and price history.")
+                else:
+                    render_stock_cards(segment_rows, limit=10)
             st.subheader("Trading watchlist")
             view = res[res["Score"] >= min_score].copy()
             st.dataframe(view.drop(columns=["ATR", "SMA20", "SMA50", "SMA200", "10D low"], errors="ignore"), use_container_width=True, hide_index=True)
